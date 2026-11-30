@@ -318,6 +318,22 @@ export default function App() {
     return () => clearInterval(interval);
   }, [creds, refreshState]);
 
+  const hasActiveOrQueuedJobs = useMemo(() => {
+    if (!hubState) return false;
+    if ((hubState.macQueue?.length ?? 0) > 0) return true;
+    return hubState.agents.some(a => a.status === 'running');
+  }, [hubState]);
+
+  useEffect(() => {
+    if (!creds || !hasActiveOrQueuedJobs) return;
+    const fast = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        refreshState(creds, true);
+      }
+    }, 4000);
+    return () => clearInterval(fast);
+  }, [creds, hasActiveOrQueuedJobs, refreshState]);
+
   const magicPairingUrl = useMemo(() => {
     if (!creds || typeof window === 'undefined') return '';
     const base = window.location.origin + window.location.pathname;
