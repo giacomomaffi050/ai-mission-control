@@ -6,6 +6,7 @@ dist/
 *.tsbuildinfo
 mission_control_secrets.json
 Apri_Mission_Control.command
+QR_Accesso_Privato.png
 # Mantieni backend e connettori personali SOLO in locale (mai sul repo pubblico GitHub Pages!)
 backend_apps_script/
 connectors/

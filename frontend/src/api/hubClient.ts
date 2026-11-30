@@ -2,29 +2,130 @@ import type { AgentItem, HubCredentials, HubState } from '../types';
 
 const CREDS_STORAGE_KEY = 'ai_mission_control_creds_v1';
 const CACHE_STORAGE_KEY = 'ai_mission_control_state_cache_v1';
+const IDB_NAME = 'ai_mission_control_vault';
+const IDB_STORE = 'kv';
+
+function openVaultDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) {
+        db.createObjectStore(IDB_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbSet(key: string, val: unknown): Promise<void> {
+  try {
+    const db = await openVaultDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(val, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // Ignore IDB errors in restricted private windows
+  }
+}
+
+async function idbGet<T>(key: string): Promise<T | null> {
+  try {
+    const db = await openVaultDb();
+    const res = await new Promise<T | null>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const getReq = tx.objectStore(IDB_STORE).get(key);
+      getReq.onsuccess = () => resolve((getReq.result as T) ?? null);
+      getReq.onerror = () => reject(getReq.error);
+    });
+    db.close();
+    return res;
+  } catch {
+    return null;
+  }
+}
+
+async function idbDelete(key: string): Promise<void> {
+  try {
+    const db = await openVaultDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // Ignore
+  }
+}
 
 /**
- * Controlla se l'URL corrente contiene `#setup=<encodedUrl>&key=<masterKey>`
- * (es. da scansione QR Code iPhone/iPad), salva le credenziali in locale e
- * ripulisce istantaneamente l'hash dalla barra indirizzi.
+ * Estrae `hubUrl` e `masterKey` da qualunque formato letto tramite QR Code o link:
+ * - Link magico `https://.../#setup=<url>&key=<key>`
+ * - Query string `?setup=<url>&key=<key>`
+ * - Oggetto JSON `{"hubUrl":"...","masterKey":"..."}`
+ */
+export function parseCredentialsFromQrPayload(raw: string): HubCredentials | null {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return null;
+
+  // 1. Formato JSON diretto
+  if (trimmed.startsWith('{')) {
+    try {
+      const obj = JSON.parse(trimmed) as Record<string, string>;
+      const hubUrl = (obj.hubUrl || obj.setup || obj.url || '').trim();
+      const masterKey = (obj.masterKey || obj.key || '').trim();
+      if (hubUrl && masterKey) return { hubUrl, masterKey };
+    } catch {
+      return null;
+    }
+  }
+
+  // 2. Link completo con hash `#setup=...&key=...` o query `?setup=...`
+  try {
+    const hashIdx = trimmed.indexOf('#');
+    if (hashIdx !== -1) {
+      const hashParams = new URLSearchParams(trimmed.slice(hashIdx + 1));
+      const hubUrl = (hashParams.get('setup') || '').trim();
+      const masterKey = (hashParams.get('key') || '').trim();
+      if (hubUrl && masterKey) return { hubUrl, masterKey };
+    }
+
+    const qIdx = trimmed.indexOf('?');
+    if (qIdx !== -1) {
+      const qStr = hashIdx !== -1 ? trimmed.slice(qIdx + 1, hashIdx) : trimmed.slice(qIdx + 1);
+      const qParams = new URLSearchParams(qStr);
+      const hubUrl = (qParams.get('setup') || '').trim();
+      const masterKey = (qParams.get('key') || '').trim();
+      if (hubUrl && masterKey) return { hubUrl, masterKey };
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
+/**
+ * Controlla se l'URL corrente contiene `#setup=<encodedUrl>&key=<masterKey>`,
+ * salva in modo permanente le credenziali e ripulisce subito la barra indirizzi.
  */
 export function consumeUrlSetupHash(): HubCredentials | null {
   if (typeof window === 'undefined') return null;
   const rawHash = window.location.hash || '';
-  if (!rawHash.startsWith('#setup=')) return null;
+  if (!rawHash.includes('setup=')) return null;
 
-  try {
-    const params = new URLSearchParams(rawHash.slice(1));
-    const hubUrl = (params.get('setup') || '').trim();
-    const masterKey = (params.get('key') || '').trim();
-    if (hubUrl && masterKey) {
-      const creds: HubCredentials = { hubUrl, masterKey };
-      saveStoredCredentials(creds);
-      window.history.replaceState(null, '', window.location.pathname + window.location.search);
-      return creds;
-    }
-  } catch {
-    // Ignore malformed hash
+  const creds = parseCredentialsFromQrPayload(window.location.href);
+  if (creds) {
+    saveStoredCredentials(creds);
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    return creds;
   }
   return null;
 }
@@ -41,12 +142,46 @@ export function loadStoredCredentials(): HubCredentials | null {
   }
 }
 
+/**
+ * Ripristina le credenziali da IndexedDB qualora iOS/Safari avesse svuotato localStorage.
+ */
+export async function loadPersistentCredentialsFallback(): Promise<HubCredentials | null> {
+  const syncCreds = loadStoredCredentials();
+  if (syncCreds) {
+    void idbSet(CREDS_STORAGE_KEY, syncCreds);
+    return syncCreds;
+  }
+  const fromIdb = await idbGet<HubCredentials>(CREDS_STORAGE_KEY);
+  if (fromIdb?.hubUrl && fromIdb?.masterKey) {
+    try {
+      localStorage.setItem(CREDS_STORAGE_KEY, JSON.stringify(fromIdb));
+    } catch {
+      // Ignore
+    }
+    return fromIdb;
+  }
+  return null;
+}
+
 export function saveStoredCredentials(creds: HubCredentials): void {
-  localStorage.setItem(CREDS_STORAGE_KEY, JSON.stringify(creds));
+  try {
+    localStorage.setItem(CREDS_STORAGE_KEY, JSON.stringify(creds));
+  } catch {
+    // Ignore
+  }
+  void idbSet(CREDS_STORAGE_KEY, creds);
+  if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
+    void navigator.storage.persist();
+  }
 }
 
 export function clearStoredCredentials(): void {
-  localStorage.removeItem(CREDS_STORAGE_KEY);
+  try {
+    localStorage.removeItem(CREDS_STORAGE_KEY);
+  } catch {
+    // Ignore
+  }
+  void idbDelete(CREDS_STORAGE_KEY);
 }
 
 export function loadCachedHubState(): HubState | null {
@@ -67,7 +202,6 @@ export function saveCachedHubState(state: HubState): void {
 }
 
 async function callHubApi<T>(creds: HubCredentials, payload: Record<string, unknown>): Promise<T> {
-  // Content-Type: text/plain evita il preflight OPTIONS CORS verso Google Apps Script
   const response = await fetch(creds.hubUrl, {
     method: 'POST',
     redirect: 'follow',

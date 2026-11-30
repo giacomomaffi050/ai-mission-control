@@ -1,10 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
+import jsQR from 'jsqr';
 import {
   Activity,
   AlertTriangle,
   ArrowUpRight,
   Bot,
+  Camera,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -12,7 +14,9 @@ import {
   Clock,
   Cloud,
   Copy,
+  Download,
   FileSpreadsheet,
+  ImageUp,
   KeyRound,
   Laptop,
   Loader2,
@@ -33,7 +37,9 @@ import {
   consumeUrlSetupHash,
   fetchHubState,
   loadCachedHubState,
+  loadPersistentCredentialsFallback,
   loadStoredCredentials,
+  parseCredentialsFromQrPayload,
   registerNewAgentRemote,
   runAgentNowRemote,
   saveStoredCredentials,
@@ -75,6 +81,33 @@ function isMacOnline(macHeartbeatAt: string | null): boolean {
   return Date.now() - ms <= 4 * 60 * 1000;
 }
 
+async function decodeQrFromImageFile(file: File): Promise<string | null> {
+  const bitmapUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Immagine non leggibile'));
+      el.src = bitmapUrl;
+    });
+    const maxDim = 1200;
+    const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+    const w = Math.max(1, Math.round(img.width * scale));
+    const h = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, w, h);
+    const imageData = ctx.getImageData(0, 0, w, h);
+    const decoded = jsQR(imageData.data, w, h, { inversionAttempts: 'attemptBoth' });
+    return decoded?.data || null;
+  } finally {
+    URL.revokeObjectURL(bitmapUrl);
+  }
+}
+
 export default function App() {
   const [creds, setCreds] = useState<HubCredentials | null>(() => {
     return consumeUrlSetupHash() || loadStoredCredentials();
@@ -97,10 +130,18 @@ export default function App() {
   const [copiedLink, setCopiedLink] = useState(false);
   const [showAddModal, setShowAddModal] = useState(false);
 
-  // Setup login inputs
+  // Login & QR Scanner state
+  const [showManualForm, setShowManualForm] = useState(false);
+  const [cameraActive, setCameraActive] = useState(false);
+  const [dragOverQr, setDragOverQr] = useState(false);
   const [inputUrl, setInputUrl] = useState('');
   const [inputKey, setInputKey] = useState('');
   const [loginTesting, setLoginTesting] = useState(false);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const scanFrameRef = useRef<number | null>(null);
+  const qrFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // New agent form
   const [newAgentId, setNewAgentId] = useState('');
@@ -115,6 +156,134 @@ export default function App() {
       setToast(prev => (prev?.text === text ? null : prev));
     }, 4500);
   }, []);
+
+  // Fallback IndexedDB per mantenere l'accesso permanente anche su PWA iOS/Safari
+  useEffect(() => {
+    if (creds) return;
+    loadPersistentCredentialsFallback().then(recovered => {
+      if (recovered) setCreds(recovered);
+    });
+  }, [creds]);
+
+  const stopCameraScanner = useCallback(() => {
+    if (scanFrameRef.current !== null) {
+      cancelAnimationFrame(scanFrameRef.current);
+      scanFrameRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(t => t.stop());
+      streamRef.current = null;
+    }
+    setCameraActive(false);
+  }, []);
+
+  useEffect(() => {
+    return () => stopCameraScanner();
+  }, [stopCameraScanner]);
+
+  const verifyAndApplyCredentials = useCallback(
+    async (candidate: HubCredentials) => {
+      setLoginTesting(true);
+      setSyncError(null);
+      try {
+        const fresh = await fetchHubState(candidate);
+        saveStoredCredentials(candidate);
+        stopCameraScanner();
+        setCreds(candidate);
+        setHubState(fresh);
+        showToast('Accesso effettuato! Dispositivo memorizzato.', 'ok');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setSyncError(
+          msg === 'UNAUTHORIZED'
+            ? 'Chiave di accesso nel QR non valida.'
+            : `Impossibile contattare il Cloud Hub (${msg}).`
+        );
+      } finally {
+        setLoginTesting(false);
+      }
+    },
+    [showToast, stopCameraScanner]
+  );
+
+  const handleQrRawDecoded = useCallback(
+    async (rawText: string) => {
+      const parsed = parseCredentialsFromQrPayload(rawText);
+      if (!parsed) {
+        setSyncError('QR Code letto, ma non contiene credenziali AI Mission Control valide.');
+        return;
+      }
+      await verifyAndApplyCredentials(parsed);
+    },
+    [verifyAndApplyCredentials]
+  );
+
+  const startCameraScanner = async () => {
+    setSyncError(null);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setSyncError('Fotocamera non supportata in questa finestra: usa "Carica Immagine QR".');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      setCameraActive(true);
+
+      requestAnimationFrame(() => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          void videoRef.current.play();
+        }
+      });
+
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+      const tick = () => {
+        const vid = videoRef.current;
+        if (vid && vid.readyState === vid.HAVE_ENOUGH_DATA && ctx) {
+          canvas.width = vid.videoWidth;
+          canvas.height = vid.videoHeight;
+          ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+          const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          const hit = jsQR(imgData.data, canvas.width, canvas.height, {
+            inversionAttempts: 'dontInvert',
+          });
+          if (hit?.data) {
+            stopCameraScanner();
+            void handleQrRawDecoded(hit.data);
+            return;
+          }
+        }
+        scanFrameRef.current = requestAnimationFrame(tick);
+      };
+      scanFrameRef.current = requestAnimationFrame(tick);
+    } catch {
+      setSyncError('Permesso fotocamera negato o assente: puoi usare "Carica Immagine QR".');
+      stopCameraScanner();
+    }
+  };
+
+  const handleQrImagePicked = async (file: File | null | undefined) => {
+    if (!file) return;
+    setSyncError(null);
+    setLoginTesting(true);
+    try {
+      const raw = await decodeQrFromImageFile(file);
+      if (!raw) {
+        setSyncError('Nessun QR Code rilevato nell’immagine selezionata.');
+        setLoginTesting(false);
+        return;
+      }
+      await handleQrRawDecoded(raw);
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : 'Errore lettura immagine QR');
+      setLoginTesting(false);
+    }
+  };
 
   const refreshState = useCallback(
     async (activeCreds?: HubCredentials, silent = false) => {
@@ -160,7 +329,7 @@ export default function App() {
   useEffect(() => {
     if (!showQrModal || !magicPairingUrl) return;
     QRCode.toDataURL(magicPairingUrl, {
-      width: 280,
+      width: 320,
       margin: 2,
       color: { dark: '#0f172a', light: '#ffffff' },
     })
@@ -173,33 +342,13 @@ export default function App() {
     const cleanUrl = inputUrl.trim();
     const cleanKey = inputKey.trim();
     if (!cleanUrl || !cleanKey) return;
-
-    setLoginTesting(true);
-    setSyncError(null);
-    try {
-      const candidate: HubCredentials = { hubUrl: cleanUrl, masterKey: cleanKey };
-      const fresh = await fetchHubState(candidate);
-      saveStoredCredentials(candidate);
-      setCreds(candidate);
-      setHubState(fresh);
-      showToast('Connesso ad AI Mission Control!', 'ok');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setSyncError(
-        msg === 'UNAUTHORIZED'
-          ? 'Chiave di accesso non valida.'
-          : `Impossibile contattare l'Hub Cloud (${msg}).`
-      );
-    } finally {
-      setLoginTesting(false);
-    }
+    await verifyAndApplyCredentials({ hubUrl: cleanUrl, masterKey: cleanKey });
   };
 
   const handleToggleAgent = async (agent: AgentItem) => {
     if (!creds || busyAction[agent.id]) return;
     const nextEnabled = !agent.enabled;
 
-    // Aggiornamento ottimistico immediato (0ms)
     const prevState = hubState;
     if (hubState) {
       setHubState({
@@ -310,69 +459,179 @@ export default function App() {
     setExpandedRuns(prev => ({ ...prev, [runId]: !prev[runId] }));
   };
 
-  // === SCHERMATA DI ACCESSO PRIVATO ===
+  // === HOME DI ACCESSO CON SCANSIONE / UPLOAD QR CODE ===
   if (!creds) {
     return (
-      <div className="min-h-dvh flex items-center justify-center px-4 py-10">
-        <div className="w-full max-w-md rounded-3xl border border-white/10 bg-slate-900/80 backdrop-blur-xl p-7 shadow-2xl">
-          <div className="flex items-center gap-3.5 mb-6">
-            <div className="h-12 w-12 rounded-2xl bg-gradient-to-br from-indigo-500 to-emerald-500 flex items-center justify-center shadow-lg shadow-indigo-500/25">
+      <div
+        className="min-h-dvh flex items-center justify-center px-4 py-10"
+        onDragOver={e => {
+          e.preventDefault();
+          setDragOverQr(true);
+        }}
+        onDragLeave={() => setDragOverQr(false)}
+        onDrop={e => {
+          e.preventDefault();
+          setDragOverQr(false);
+          const droppedFile = e.dataTransfer.files?.[0];
+          if (droppedFile) void handleQrImagePicked(droppedFile);
+        }}
+        onPaste={e => {
+          const item = Array.from(e.clipboardData.items).find(i => i.type.startsWith('image/'));
+          if (item) {
+            const f = item.getAsFile();
+            if (f) void handleQrImagePicked(f);
+            return;
+          }
+          const pastedText = e.clipboardData.getData('text');
+          const maybeCreds = parseCredentialsFromQrPayload(pastedText);
+          if (maybeCreds) {
+            e.preventDefault();
+            void verifyAndApplyCredentials(maybeCreds);
+          }
+        }}
+      >
+        <div
+          className={`w-full max-w-md rounded-3xl border backdrop-blur-xl p-7 shadow-2xl transition ${
+            dragOverQr
+              ? 'border-indigo-400 bg-indigo-950/50 scale-[1.01]'
+              : 'border-white/10 bg-slate-900/85'
+          }`}
+        >
+          <div className="flex items-center gap-3.5 mb-5">
+            <div className="h-12 w-12 rounded-2xl bg-gradient-to-br from-indigo-500 to-emerald-500 flex items-center justify-center shadow-lg shadow-indigo-500/25 shrink-0">
               <Bot className="h-6 w-6 text-white" />
             </div>
             <div>
               <h1 className="text-xl font-semibold tracking-tight text-white">AI Mission Control</h1>
-              <p className="text-xs text-slate-400">Centro di comando privato · Cloud 24/7</p>
+              <p className="text-xs text-slate-400">Accesso rapido con QR Code · Ricorda dispositivo</p>
             </div>
           </div>
 
-          <p className="text-sm text-slate-300 leading-relaxed mb-6">
-            Inserisci l&apos;endpoint del tuo Hub Cloud e la tua chiave segreta personale (oppure apri direttamente il{' '}
-            <span className="text-indigo-300 font-medium">Link Magico / QR Code</span> dal Mac per collegare iPhone e iPad in un istante).
+          <p className="text-xs sm:text-sm text-slate-300 leading-relaxed mb-5">
+            Accedi una sola volta con il tuo <strong>QR Code personale</strong>: il dispositivo resterà collegato in automatico senza dover più reinserire URL o chiave.
           </p>
 
-          <form onSubmit={handleLoginSubmit} className="space-y-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1.5">URL Hub Cloud (Apps Script Web App)</label>
-              <input
-                type="url"
-                required
-                placeholder="https://script.google.com/macros/s/.../exec"
-                value={inputUrl}
-                onChange={e => setInputUrl(e.target.value)}
-                className="w-full rounded-xl border border-white/10 bg-slate-950/80 px-3.5 py-2.5 text-sm text-white placeholder-slate-600 focus:border-indigo-500 focus:outline-none"
+          {/* Riquadro Fotocamera QR attiva */}
+          {cameraActive ? (
+            <div className="mb-5 rounded-2xl overflow-hidden border border-indigo-500/40 bg-black relative">
+              <video
+                ref={videoRef}
+                playsInline
+                muted
+                className="w-full h-60 object-cover"
               />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1.5">Chiave Segreta Master (256-bit)</label>
-              <div className="relative">
-                <KeyRound className="h-4 w-4 text-slate-500 absolute left-3.5 top-3" />
-                <input
-                  type="password"
-                  required
-                  placeholder="••••••••••••••••••••••••••••••••"
-                  value={inputKey}
-                  onChange={e => setInputKey(e.target.value)}
-                  className="w-full rounded-xl border border-white/10 bg-slate-950/80 pl-10 pr-3.5 py-2.5 text-sm text-white placeholder-slate-600 focus:border-indigo-500 focus:outline-none"
-                />
+              <div className="absolute inset-0 pointer-events-none border-[3px] border-emerald-400/60 m-8 rounded-2xl" />
+              <div className="p-3 bg-slate-950/90 flex items-center justify-between">
+                <span className="text-xs text-emerald-300 flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-emerald-400 animate-ping" />
+                  Inquadra il QR Code di accesso...
+                </span>
+                <button
+                  type="button"
+                  onClick={stopCameraScanner}
+                  className="rounded-lg bg-white/10 hover:bg-white/20 px-2.5 py-1 text-xs text-white cursor-pointer"
+                >
+                  Chiudi fotocamera
+                </button>
               </div>
             </div>
+          ) : (
+            <div className="space-y-2.5 mb-5">
+              <button
+                type="button"
+                disabled={loginTesting}
+                onClick={startCameraScanner}
+                className="w-full rounded-2xl bg-gradient-to-r from-indigo-500 to-indigo-600 hover:from-indigo-400 hover:to-indigo-500 disabled:opacity-60 py-3.5 px-4 text-sm font-semibold text-white shadow-lg shadow-indigo-500/25 flex items-center justify-center gap-2.5 transition cursor-pointer"
+              >
+                {loginTesting ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Camera className="h-4 w-4" />
+                )}
+                Scansiona QR Code con Fotocamera
+              </button>
 
-            {syncError && (
-              <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300">
-                {syncError}
-              </div>
-            )}
+              <input
+                ref={qrFileInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={e => {
+                  const f = e.target.files?.[0];
+                  void handleQrImagePicked(f);
+                  e.target.value = '';
+                }}
+              />
 
+              <button
+                type="button"
+                disabled={loginTesting}
+                onClick={() => qrFileInputRef.current?.click()}
+                className="w-full rounded-2xl border border-white/12 bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-60 py-3 px-4 text-xs sm:text-sm font-medium text-slate-200 flex items-center justify-center gap-2 transition cursor-pointer"
+              >
+                <ImageUp className="h-4 w-4 text-emerald-400" />
+                Carica o trascina Immagine QR
+              </button>
+            </div>
+          )}
+
+          {syncError && (
+            <div className="mb-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300">
+              {syncError}
+            </div>
+          )}
+
+          {/* Sezione secondaria a scomparsa per inserimento manuale */}
+          <div className="border-t border-white/[0.08] pt-4">
             <button
-              type="submit"
-              disabled={loginTesting}
-              className="w-full rounded-xl bg-indigo-500 hover:bg-indigo-400 disabled:opacity-60 text-white font-medium py-2.5 text-sm transition flex items-center justify-center gap-2 cursor-pointer"
+              type="button"
+              onClick={() => setShowManualForm(v => !v)}
+              className="w-full flex items-center justify-between text-xs text-slate-400 hover:text-slate-200 transition cursor-pointer"
             >
-              {loginTesting ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
-              {loginTesting ? 'Verifica crittografica...' : 'Sblocca Mission Control'}
+              <span>Oppure inserisci manualmente URL e Chiave</span>
+              {showManualForm ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
             </button>
-          </form>
+
+            {showManualForm && (
+              <form onSubmit={handleLoginSubmit} className="space-y-3.5 mt-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-400 mb-1">URL Hub Cloud</label>
+                  <input
+                    type="url"
+                    required
+                    placeholder="https://script.google.com/macros/s/.../exec"
+                    value={inputUrl}
+                    onChange={e => setInputUrl(e.target.value)}
+                    className="w-full rounded-xl border border-white/10 bg-slate-950/80 px-3.5 py-2.5 text-sm text-white placeholder-slate-600 focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-400 mb-1">Chiave Segreta Master</label>
+                  <div className="relative">
+                    <KeyRound className="h-4 w-4 text-slate-500 absolute left-3.5 top-3" />
+                    <input
+                      type="password"
+                      required
+                      placeholder="••••••••••••••••••••••••••••••••"
+                      value={inputKey}
+                      onChange={e => setInputKey(e.target.value)}
+                      className="w-full rounded-xl border border-white/10 bg-slate-950/80 pl-10 pr-3.5 py-2.5 text-sm text-white placeholder-slate-600 focus:border-indigo-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loginTesting}
+                  className="w-full rounded-xl bg-white/10 hover:bg-white/15 disabled:opacity-60 text-white font-medium py-2.5 text-xs sm:text-sm transition flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  {loginTesting ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
+                  Sblocca con Chiave Manuale
+                </button>
+              </form>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -459,11 +718,11 @@ export default function App() {
 
             <button
               onClick={() => setShowQrModal(true)}
-              title="Collega iPhone / iPad con QR Code"
+              title="Mostra o scarica il tuo QR Code di accesso"
               className="rounded-xl border border-white/10 bg-white/[0.04] hover:bg-white/[0.08] px-3 py-2 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition cursor-pointer"
             >
               <QrCode className="h-4 w-4 text-indigo-400" />
-              <span className="hidden sm:inline">iPhone / iPad</span>
+              <span className="hidden sm:inline">QR Accesso</span>
             </button>
 
             <button
@@ -589,12 +848,10 @@ export default function App() {
                     : 'border-white/[0.05] bg-slate-900/35 opacity-80'
                 }`}
               >
-                {/* Parte principale Card */}
                 <div className="p-5 sm:p-6">
                   <div className="flex items-start justify-between gap-4">
                     <div className="min-w-0 space-y-1.5">
                       <div className="flex items-center gap-2.5 flex-wrap">
-                        {/* Pallino Stato */}
                         <span
                           className={`h-2.5 w-2.5 rounded-full shrink-0 ${
                             !agent.enabled
@@ -665,7 +922,6 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Ultimo Esito Sintetico */}
                   <div className="mt-4 rounded-2xl bg-slate-950/60 border border-white/[0.05] px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap">
                     <p className="text-xs sm:text-sm text-slate-200 truncate">
                       {agent.lastSummary || 'Nessuna operazione ancora registrata'}
@@ -677,7 +933,6 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* Pulsanti Azione: Esegui Ora + Annulla Ultima Operazione + Link */}
                   <div className="mt-4 flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-2 flex-wrap">
                       {agent.canRunNow && (
@@ -722,7 +977,7 @@ export default function App() {
                           className="rounded-xl border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] px-3 py-2 text-xs text-emerald-300 inline-flex items-center gap-1.5 transition"
                         >
                           <FileSpreadsheet className="h-3.5 w-3.5" />
-                          Excel Drive
+                          File Cloud
                           <ArrowUpRight className="h-3 w-3 opacity-70" />
                         </a>
                       )}
@@ -740,7 +995,6 @@ export default function App() {
                       )}
                     </div>
 
-                    {/* PULSANTE FRECCETTA A TENDINA PER MOSTRARE / NASCONDERE TUTTE LE OPERAZIONI */}
                     <button
                       type="button"
                       onClick={() => toggleExpandAgent(agent)}
@@ -760,7 +1014,6 @@ export default function App() {
                     </button>
                   </div>
 
-                  {/* Barra di Conferma Sicura per Annulla Ultima Operazione */}
                   {confirmUndoAgentId === agent.id && (
                     <div className="mt-3 rounded-2xl border border-amber-500/35 bg-amber-950/40 p-3.5 flex items-center justify-between gap-3 flex-wrap">
                       <div className="text-xs text-amber-200">
@@ -792,7 +1045,6 @@ export default function App() {
                   )}
                 </div>
 
-                {/* SEZIONE A TENDINA ESPANDIBILE: CRONOLOGIA E SINGOLE OPERAZIONI */}
                 {isExpanded && (
                   <div className="border-t border-white/[0.07] bg-slate-950/55 px-5 sm:px-6 py-4 rounded-b-3xl space-y-2.5">
                     {(!agent.runs || agent.runs.length === 0) ? (
@@ -878,14 +1130,14 @@ export default function App() {
         </section>
       </main>
 
-      {/* MODALE QR CODE PER COLLEGARE IPHONE E IPAD IN 2 SECONDI */}
+      {/* MODALE QR CODE DI ACCESSO PERSONALE */}
       {showQrModal && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-md rounded-3xl border border-white/10 bg-slate-900 p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <Smartphone className="h-5 w-5 text-indigo-400" />
-                <h3 className="text-base font-semibold text-white">Installa su iPhone e iPad</h3>
+                <h3 className="text-base font-semibold text-white">Il Tuo QR Code di Accesso</h3>
               </div>
               <button
                 onClick={() => setShowQrModal(false)}
@@ -896,9 +1148,7 @@ export default function App() {
             </div>
 
             <p className="text-xs text-slate-300 leading-relaxed">
-              1. Inquadra questo QR Code con la fotocamera del tuo <strong>iPhone</strong> o <strong>iPad</strong> (effettua l&apos;accesso automatico senza digitare chiavi).
-              <br />
-              2. Su Safari tocca <strong>Condividi</strong> → <strong>Aggiungi alla schermata Home</strong> per averla come vera App a schermo intero funzionante anche a Mac spento!
+              Inquadralo dalla schermata iniziale dell&apos;app (pulsante <strong>Scansiona QR Code</strong>) o salvalo come immagine privata: ti autentica all&apos;istante e resta memorizzato sul dispositivo.
             </p>
 
             <div className="flex justify-center py-2">
@@ -915,23 +1165,36 @@ export default function App() {
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                navigator.clipboard.writeText(magicPairingUrl);
-                setCopiedLink(true);
-                setTimeout(() => setCopiedLink(false), 2500);
-              }}
-              className="w-full rounded-xl border border-white/10 bg-white/[0.06] hover:bg-white/[0.12] py-2.5 text-xs font-medium text-white flex items-center justify-center gap-2 transition cursor-pointer"
-            >
-              {copiedLink ? <Check className="h-4 w-4 text-emerald-400" /> : <Copy className="h-4 w-4" />}
-              {copiedLink ? 'Link di accesso copiato!' : 'Copia Link di Accesso Diretto'}
-            </button>
+            <div className="grid grid-cols-2 gap-2.5">
+              {qrDataUrl && (
+                <a
+                  href={qrDataUrl}
+                  download="QR_Accesso_Privato_Mission_Control.png"
+                  className="rounded-xl bg-indigo-500 hover:bg-indigo-400 py-2.5 px-3 text-xs font-medium text-white flex items-center justify-center gap-1.5 transition"
+                >
+                  <Download className="h-4 w-4" />
+                  Scarica QR
+                </a>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard.writeText(magicPairingUrl);
+                  setCopiedLink(true);
+                  setTimeout(() => setCopiedLink(false), 2500);
+                }}
+                className="rounded-xl border border-white/10 bg-white/[0.06] hover:bg-white/[0.12] py-2.5 px-3 text-xs font-medium text-white flex items-center justify-center gap-1.5 transition cursor-pointer"
+              >
+                {copiedLink ? <Check className="h-4 w-4 text-emerald-400" /> : <Copy className="h-4 w-4" />}
+                {copiedLink ? 'Copiato!' : 'Copia Link'}
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* MODALE REGISTRA NUOVO AGENTE + SNIPPET PLUG & PLAY */}
+      {/* MODALE REGISTRA NUOVO AGENTE */}
       {showAddModal && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-lg rounded-3xl border border-white/10 bg-slate-900 p-6 shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto">
@@ -954,7 +1217,7 @@ export default function App() {
                   <label className="block text-xs text-slate-400 mb-1">ID Univoco</label>
                   <input
                     required
-                    placeholder="es. agente_universita"
+                    placeholder="es. agente_documenti"
                     value={newAgentId}
                     onChange={e => setNewAgentId(e.target.value)}
                     className="w-full rounded-xl border border-white/10 bg-slate-950 px-3 py-2 text-xs text-white"
@@ -1003,7 +1266,7 @@ export default function App() {
               </div>
 
               <div className="rounded-2xl bg-slate-950 border border-white/[0.06] p-3 text-[11px] text-slate-400 font-mono overflow-x-auto">
-                <div className="text-slate-500 mb-1"># Collegamento automatico in Python (connectors/hub_sdk.py):</div>
+                <div className="text-slate-500 mb-1"># Collegamento automatico in Python (hub_sdk.py):</div>
                 <div className="text-emerald-300">from hub_sdk import MissionControlClient</div>
                 <div>hub = MissionControlClient()</div>
                 <div>if hub.is_enabled(&quot;{newAgentId || 'mio_agente'}&quot;):</div>
