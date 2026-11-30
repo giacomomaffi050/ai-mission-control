@@ -47,6 +47,7 @@ import {
   undoLastOperationRemote,
 } from './api/hubClient';
 import type { AgentItem, AgentRun, HubCredentials, HubState } from './types';
+import ScannerModal from './components/ScannerModal';
 
 type FilterTab = 'all' | 'cloud' | 'mac' | 'active';
 
@@ -125,6 +126,7 @@ export default function App() {
   const [confirmUndoAgentId, setConfirmUndoAgentId] = useState<string | null>(null);
 
   // Modals
+  const [showScannerModal, setShowScannerModal] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copiedLink, setCopiedLink] = useState(false);
@@ -717,6 +719,15 @@ export default function App() {
             </button>
 
             <button
+              onClick={() => setShowScannerModal(true)}
+              title="Scansiona Scontrino, Documento o Carica PDF"
+              className="rounded-xl bg-gradient-to-r from-emerald-500 to-indigo-500 hover:from-emerald-400 hover:to-indigo-400 px-3 py-2 text-xs font-semibold text-white flex items-center gap-1.5 shadow-lg shadow-emerald-500/20 transition cursor-pointer"
+            >
+              <Camera className="h-4 w-4" />
+              <span>Scanner / PDF</span>
+            </button>
+
+            <button
               onClick={() => setShowQrModal(true)}
               title="Mostra o scarica il tuo QR Code di accesso"
               className="rounded-xl border border-white/10 bg-white/[0.04] hover:bg-white/[0.08] px-3 py-2 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition cursor-pointer"
@@ -935,6 +946,18 @@ export default function App() {
 
                   <div className="mt-4 flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-2 flex-wrap">
+                      {agent.id.includes('scanner') && (
+                        <button
+                          type="button"
+                          disabled={!agent.enabled}
+                          onClick={() => setShowScannerModal(true)}
+                          className="rounded-xl bg-gradient-to-r from-emerald-500 to-indigo-500 hover:from-emerald-400 hover:to-indigo-400 disabled:opacity-40 px-3.5 py-2 text-xs font-semibold text-white inline-flex items-center gap-1.5 shadow transition cursor-pointer"
+                        >
+                          <Camera className="h-3.5 w-3.5" />
+                          Scansiona Foto / Carica PDF
+                        </button>
+                      )}
+
                       {agent.canRunNow && (
                         <button
                           type="button"
@@ -1018,12 +1041,13 @@ export default function App() {
                     <div className="mt-3 rounded-2xl border border-amber-500/35 bg-amber-950/40 p-3.5 flex items-center justify-between gap-3 flex-wrap">
                       <div className="text-xs text-amber-200">
                         <strong>Confermi l&apos;annullamento dell&apos;ultima operazione?</strong>{' '}
-                        {agent.platform === 'apps_script' &&
-                          'I file smistati torneranno nella cartella e col nome originale.'}
-                        {agent.platform === 'github_actions' &&
-                          'Verrà ripristinata la versione precedente del file su cloud.'}
-                        {agent.platform === 'macos_launchd' &&
-                          'I file dell’ultimo lotto verranno riportati nella posizione originale sul Mac.'}
+                        {agent.id.includes('scanner')
+                          ? 'Il PDF appena caricato verrà spostato nel Cestino e l’eventuale spesa contanti verrà stornata.'
+                          : agent.platform === 'apps_script'
+                          ? 'I file smistati torneranno nella cartella e col nome originale.'
+                          : agent.platform === 'github_actions'
+                          ? 'Verrà ripristinata la versione precedente del file su cloud.'
+                          : 'I file dell’ultimo lotto verranno riportati nella posizione originale sul Mac.'}
                       </div>
                       <div className="flex items-center gap-2">
                         <button
@@ -1284,6 +1308,18 @@ export default function App() {
             </form>
           </div>
         </div>
+      )}
+      {/* MODALE SCANNER DOCUMENTI, SCONTRINI E PDF */}
+      {showScannerModal && creds && (
+        <ScannerModal
+          creds={creds}
+          onClose={() => setShowScannerModal(false)}
+          onCompleted={(newState, msg) => {
+            setHubState(newState);
+            setShowScannerModal(false);
+            showToast(msg, 'ok');
+          }}
+        />
       )}
     </div>
   );

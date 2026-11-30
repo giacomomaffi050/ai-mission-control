@@ -1,4 +1,10 @@
-import type { AgentItem, HubCredentials, HubState } from '../types';
+import type {
+  AgentItem,
+  AnalyzeScanResponse,
+  CommitScanPayload,
+  HubCredentials,
+  HubState,
+} from '../types';
 
 const CREDS_STORAGE_KEY = 'ai_mission_control_creds_v1';
 const CACHE_STORAGE_KEY = 'ai_mission_control_state_cache_v1';
@@ -281,4 +287,49 @@ export async function registerNewAgentRemote(
   });
   saveCachedHubState(res.state);
   return { state: res.state };
+}
+
+export async function analyzeScanRemote(
+  creds: HubCredentials,
+  pdfBase64: string,
+  originalFileName: string
+): Promise<AnalyzeScanResponse> {
+  const res = await callHubApi<{
+    ok: true;
+    analysis: AnalyzeScanResponse['analysis'];
+    availableFolders: string[];
+    availableCategories: string[];
+  }>(creds, {
+    action: 'analyze_scan',
+    pdfBase64,
+    originalFileName,
+  });
+  return {
+    analysis: res.analysis,
+    availableFolders: res.availableFolders || [],
+    availableCategories: res.availableCategories || [],
+  };
+}
+
+export async function commitScanRemote(
+  creds: HubCredentials,
+  payload: CommitScanPayload
+): Promise<{ message: string; fileName: string; webViewLink: string; state: HubState }> {
+  const res = await callHubApi<{
+    ok: true;
+    message: string;
+    fileName: string;
+    webViewLink: string;
+    state: HubState;
+  }>(creds, {
+    action: 'commit_scan',
+    ...payload,
+  });
+  saveCachedHubState(res.state);
+  return {
+    message: res.message,
+    fileName: res.fileName,
+    webViewLink: res.webViewLink,
+    state: res.state,
+  };
 }

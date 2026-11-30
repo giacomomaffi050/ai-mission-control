@@ -61,3 +61,39 @@ export interface HubCredentials {
   hubUrl: string;
   masterKey: string;
 }
+
+export interface ScanAnalysisResult {
+  docKind: 'scontrino' | 'busta_paga' | 'salute' | 'documento' | 'altro';
+  docKindLabel: string;
+  docDate: string;
+  merchant: string;
+  proposedFileName: string;
+  targetFolder: string;
+  amount: number;
+  isIncome: boolean;
+  paymentMethod: 'CONTANTI' | 'ELETTRONICO' | 'SCONOSCIUTO';
+  excelCategory: string;
+  shouldAddToExcel: boolean;
+  duplicateFound: { d: string; a: number; m: string } | null;
+  advice: string;
+  ocrPreview: string;
+}
+
+export interface AnalyzeScanResponse {
+  analysis: ScanAnalysisResult;
+  availableFolders: string[];
+  availableCategories: string[];
+}
+
+export interface CommitScanPayload {
+  pdfBase64: string;
+  originalFileName: string;
+  fileName: string;
+  targetFolder: string;
+  docDate: string;
+  merchant: string;
+  amount: number;
+  isIncome: boolean;
+  addToExcel: boolean;
+  excelCategory: string;
+}
