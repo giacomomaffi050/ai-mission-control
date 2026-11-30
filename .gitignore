@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.DS_Store
+.env
+*.local
+*.tsbuildinfo
+mission_control_secrets.json
+Apri_Mission_Control.command
+# Mantieni backend e connettori personali SOLO in locale (mai sul repo pubblico GitHub Pages!)
+backend_apps_script/
+connectors/
