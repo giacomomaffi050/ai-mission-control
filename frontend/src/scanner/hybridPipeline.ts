@@ -1,16 +1,15 @@
 /**
- * Motore Ibrido "Local-First" (Opzione A):
+ * Motore Ibrido "Local-First" (Opzione A) con Scudo Privacy Pre-Escalation:
  * 1. Livello 1 (Sempre prima in Locale):
  *    - PDF Digitale -> lettura nativa istantanea (`pdfjs-dist`, < 100ms, mai OCR cloud).
  *    - Foto / PDF Scansionato -> Magic Scan + OCR locale (`tesseract.js`) + classificazione locale.
- *    - Scudo Privacy: documenti sensibili (Salute, Identità, Buste Paga) restano sempre in locale.
- * 2. Livello 2 (Escalation automatica su OCR privato Google Drive SOLO se serve):
- *    - Se il Livello 1 su una foto/scansione ha dubbi (es. scontrino sbiadito senza totale o
- *      documento non riconosciuto), esegue automaticamente una seconda lettura con l'OCR privato
- *      del tuo Google Drive (100% nel tuo account Google, zero API terze parti).
- * 3. Livello 3 (Conferma utente solo per le vere eccezioni):
- *    - Se anche il Livello 2 resta incerto, restituisce `confident: false` così l'app chiede
- *      conferma solo per quel singolo file (anche in modalità Batch da 50 file!).
+ *    - Scudo Privacy Pre-Escalation:
+ *      (a) Se l'utente attiva `strictLocalOnly` ("Solo Locale"), ZERO chiamate OCR cloud.
+ *      (b) Anche se il documento non è stato classificato con certezza, se il testo grezzo contiene
+ *          un Codice Fiscale, un IBAN o frammenti medici/anagrafici/busta paga, blocca comunque
+ *          l'escalation cloud.
+ * 2. Livello 2 (Escalation automatica su OCR privato Google Drive SOLO se serve e non è sensibile).
+ * 3. Livello 3 (Conferma utente solo per le vere eccezioni).
  */
 import { analyzeScanRemote } from '../api/hubClient';
 import type { HubCredentials, ScanAnalysisResult, ScanSourceType } from '../types';
@@ -38,8 +37,14 @@ export interface HybridProcessResult {
   origFileName: string;
   analysis: ScanAnalysisResult;
   escalatedToDriveOcr: boolean;
+  privacyShieldBlocked: boolean;
   availableFolders: string[];
   availableCategories: string[];
+}
+
+export interface HybridEscalationOptions {
+  strictLocalOnly?: boolean;
+  rawText?: string;
 }
 
 export function evaluateAnalysisConfidence(a: ScanAnalysisResult): boolean {
@@ -66,20 +71,45 @@ export function isSensitiveLocalOnlyDocument(a: ScanAnalysisResult): boolean {
 }
 
 /**
+ * Rilevatore pre-escalation sul testo grezzo: intercetta Codice Fiscale, IBAN o frammenti
+ * sanitari/identità/busta paga anche quando la foto è parzialmente leggibile.
+ */
+export function containsSensitiveTextPatterns(rawText: string): boolean {
+  if (!rawText) return false;
+  const compact = rawText.replace(/\s+/g, ' ');
+  // Codice Fiscale italiano (16 caratteri)
+  if (/\b[A-Z]{6}\d{2}[A-EHLMPR-T]\d{2}[A-Z]\d{3}[A-Z]\b/i.test(compact)) return true;
+  // IBAN italiano
+  if (/\bIT\s*\d{2}\s*[A-Z]\s*\d{5}\s*\d{5}\s*[A-Z0-9]{12}\b/i.test(compact)) return true;
+  // Parole parziali sensibili (salute, identità, busta paga)
+  if (
+    /\b(?:pazient|sanitar|ospedal|diagnos|terapi|refert|ricett|emocrom|ulss|irpef|inps|cedolin|stipend|anagraf|nascit|identit|passaport|patent|tessera\s*sanit)/i.test(
+      compact
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Esegue l'escalation automatica su OCR privato Google Drive SOLO quando:
- * - Il documento NON è un PDF digitale (già perfetto in locale)
+ * - `strictLocalOnly` è falso
+ * - Il documento NON è un PDF digitale
  * - Il classificatore locale NON è sicuro (`!confident`)
- * - Il documento NON rientra nello Scudo Privacy (Salute, Identità, Busta Paga)
+ * - Il documento NON rientra nello Scudo Privacy (né per tipo né per pattern sensibili nel testo)
  */
 export async function runHybridEscalationIfNeeded(
   creds: HubCredentials,
   localAnalysis: ScanAnalysisResult,
   pdfBase64: string,
   origFileName: string,
-  onProgress?: LocalProgressCallback
+  onProgress?: LocalProgressCallback,
+  options: HybridEscalationOptions = {}
 ): Promise<{
   analysis: ScanAnalysisResult;
   escalatedToDriveOcr: boolean;
+  privacyShieldBlocked: boolean;
   availableFolders: string[];
   availableCategories: string[];
 }> {
@@ -88,14 +118,16 @@ export async function runHybridEscalationIfNeeded(
       ? localAnalysis.confident
       : evaluateAnalysisConfidence(localAnalysis);
 
-  if (
-    localConfident ||
-    localAnalysis.sourceType === 'digital_pdf' ||
-    isSensitiveLocalOnlyDocument(localAnalysis)
-  ) {
+  const sensitiveBlocked =
+    Boolean(options.strictLocalOnly) ||
+    isSensitiveLocalOnlyDocument(localAnalysis) ||
+    containsSensitiveTextPatterns(options.rawText || localAnalysis.ocrPreview || '');
+
+  if (localConfident || localAnalysis.sourceType === 'digital_pdf' || sensitiveBlocked) {
     return {
       analysis: { ...localAnalysis, confident: localConfident },
       escalatedToDriveOcr: false,
+      privacyShieldBlocked: !localConfident && sensitiveBlocked,
       availableFolders: SCANNER_TARGET_FOLDERS,
       availableCategories: EXCEL_EXPENSE_CATEGORIES,
     };
@@ -113,6 +145,7 @@ export async function runHybridEscalationIfNeeded(
         lowTextQuality: false,
       },
       escalatedToDriveOcr: true,
+      privacyShieldBlocked: false,
       availableFolders:
         cloudRes.availableFolders.length > 0 ? cloudRes.availableFolders : SCANNER_TARGET_FOLDERS,
       availableCategories:
@@ -121,10 +154,10 @@ export async function runHybridEscalationIfNeeded(
           : EXCEL_EXPENSE_CATEGORIES,
     };
   } catch {
-    // Se il cloud non è raggiungibile, degrada con grazia al risultato locale
     return {
       analysis: { ...localAnalysis, confident: localConfident },
       escalatedToDriveOcr: false,
+      privacyShieldBlocked: false,
       availableFolders: SCANNER_TARGET_FOLDERS,
       availableCategories: EXCEL_EXPENSE_CATEGORIES,
     };
@@ -133,12 +166,12 @@ export async function runHybridEscalationIfNeeded(
 
 /**
  * Elabora un singolo file (PDF o Immagine) attraverso l'intera pipeline ibrida Local-First.
- * Usato sia per la scansione singola in Auto sia per la Coda Batch multi-file (es. 50 foto/PDF).
  */
 export async function processSingleFileHybrid(
   creds: HubCredentials,
   file: File,
-  onProgress?: LocalProgressCallback
+  onProgress?: LocalProgressCallback,
+  options: { strictLocalOnly?: boolean } = {}
 ): Promise<HybridProcessResult> {
   const isPdf =
     file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
@@ -166,7 +199,8 @@ export async function processSingleFileHybrid(
       localAnalysis,
       pdfBase64,
       file.name,
-      onProgress
+      onProgress,
+      { strictLocalOnly: options.strictLocalOnly, rawText: extracted.text }
     );
 
     return {
@@ -175,12 +209,12 @@ export async function processSingleFileHybrid(
       origFileName: file.name,
       analysis: hybrid.analysis,
       escalatedToDriveOcr: hybrid.escalatedToDriveOcr,
+      privacyShieldBlocked: hybrid.privacyShieldBlocked,
       availableFolders: hybrid.availableFolders,
       availableCategories: hybrid.availableCategories,
     };
   }
 
-  // File Immagine: auto-ritaglio + Magic Scan + PDF compatto + OCR locale + eventuale escalation Drive
   onProgress?.('Ritaglio automatico e filtro nitido in locale...', 0.12);
   const canvas = await loadImageToCanvas(file, 0);
   const corners = detectDocumentCorners(canvas);
@@ -201,7 +235,8 @@ export async function processSingleFileHybrid(
     localAnalysis,
     pdfBase64,
     origFileName,
-    onProgress
+    onProgress,
+    { strictLocalOnly: options.strictLocalOnly, rawText: ocrRes.text }
   );
 
   return {
@@ -210,6 +245,7 @@ export async function processSingleFileHybrid(
     origFileName,
     analysis: hybrid.analysis,
     escalatedToDriveOcr: hybrid.escalatedToDriveOcr,
+    privacyShieldBlocked: hybrid.privacyShieldBlocked,
     availableFolders: hybrid.availableFolders,
     availableCategories: hybrid.availableCategories,
   };

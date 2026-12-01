@@ -3,14 +3,13 @@ import {
   AlertTriangle,
   Camera,
   Check,
-  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Cloud,
   Crop,
   Eye,
-  FileCheck2,
   FileText,
   FileUp,
-  FolderOpen,
   Image,
   ImagePlus,
   Layers,
@@ -19,12 +18,9 @@ import {
   Maximize2,
   RotateCcw,
   RotateCw,
-  SlidersHorizontal,
-  Sparkles,
+  ShieldCheck,
   Trash2,
-  Wallet,
   X,
-  Zap,
 } from 'lucide-react';
 import {
   analyzeScanRemote,
@@ -99,66 +95,63 @@ type ScannerMode = 'auto' | 'manual';
 type ModalStage = 'pick' | 'crop' | 'analyzing' | 'confirm' | 'done' | 'batch';
 
 const MODE_STORAGE_KEY = 'ai_mission_control_scanner_mode_v1';
+const STRICT_LOCAL_KEY = 'ai_mission_control_scanner_strict_local_v1';
 
 function loadSavedMode(): ScannerMode {
   try {
-    const raw = localStorage.getItem(MODE_STORAGE_KEY);
-    return raw === 'manual' ? 'manual' : 'auto';
+    return localStorage.getItem(MODE_STORAGE_KEY) === 'manual' ? 'manual' : 'auto';
   } catch {
     return 'auto';
   }
 }
 
-function sourceTypeBadge(sourceType?: ScanSourceType): { label: string; tone: string } {
+function loadStrictLocal(): boolean {
+  try {
+    return localStorage.getItem(STRICT_LOCAL_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function formatFolderLabel(path: string): string {
+  if (!path) return 'Seleziona cartella';
+  const last = path.split('/').pop() || path;
+  return last.replace(/_/g, ' ');
+}
+
+function shortSourceLabel(sourceType?: ScanSourceType): { text: string; color: string } {
   switch (sourceType) {
     case 'digital_pdf':
-      return {
-        label: 'PDF Digitale (lettura istantanea locale)',
-        tone: 'bg-sky-500/20 text-sky-200 border-sky-400/35',
-      };
-    case 'local_ocr_pdf':
-      return {
-        label: 'PDF Scansionato · OCR 100% Locale',
-        tone: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/35',
-      };
+      return { text: 'PDF Digitale · Locale', color: 'text-[#64d2ff]' };
     case 'cloud_ocr':
-      return {
-        label: 'OCR Privato Drive (Escalation)',
-        tone: 'bg-indigo-500/20 text-indigo-200 border-indigo-400/35',
-      };
+      return { text: 'OCR Privato Drive', color: 'text-[#0a84ff]' };
     default:
-      return {
-        label: 'OCR 100% Locale sul dispositivo',
-        tone: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/35',
-      };
+      return { text: 'Letto sul dispositivo', color: 'text-[#30d158]' };
   }
 }
 
 export default function ScannerModal({ creds, onClose, onCompleted }: ScannerModalProps) {
   const [mode, setMode] = useState<ScannerMode>(() => loadSavedMode());
+  const [strictLocalOnly, setStrictLocalOnly] = useState<boolean>(() => loadStrictLocal());
   const [stage, setStage] = useState<ModalStage>('pick');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Stato di avanzamento analisi singola
   const [progressLabel, setProgressLabel] = useState<string>('Elaborazione sul dispositivo...');
   const [progressPct, setProgressPct] = useState<number>(0);
 
-  // Multi-page image scanner state (Manuale o singolo documento)
   const [pages, setPages] = useState<ScannedPageDraft[]>([]);
   const [activeIdx, setActiveIdx] = useState<number>(0);
   const [viewMode, setViewMode] = useState<'corners' | 'preview'>('corners');
   const [draggingCorner, setDraggingCorner] = useState<number | null>(null);
 
-  // Generated or uploaded PDF state
   const [pdfBase64, setPdfBase64] = useState<string>('');
   const [pdfSizeKB, setPdfSizeKB] = useState<number>(0);
   const [origFileName, setOrigFileName] = useState<string>('Scansione.pdf');
 
-  // Analysis & editable confirmation fields
   const [analysis, setAnalysis] = useState<ScanAnalysisResult | null>(null);
-  const [smartFallbackReason, setSmartFallbackReason] = useState<string | null>(null);
   const [foldersList, setFoldersList] = useState<string[]>(SCANNER_TARGET_FOLDERS);
   const [categoriesList, setCategoriesList] = useState<string[]>(EXCEL_EXPENSE_CATEGORIES);
+  const [detailsOpen, setDetailsOpen] = useState<boolean>(false);
 
   const [editFileName, setEditFileName] = useState('');
   const [editFolder, setEditFolder] = useState('');
@@ -171,7 +164,6 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
   const [submitting, setSubmitting] = useState(false);
   const [retryingCloudOcr, setRetryingCloudOcr] = useState(false);
 
-  // Auto-commit done state
   const [autoDoneInfo, setAutoDoneInfo] = useState<{
     message: string;
     fileName: string;
@@ -181,7 +173,6 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
   } | null>(null);
   const [undoingAuto, setUndoingAuto] = useState(false);
 
-  // Batch Queue ("Sole Eccezioni" per N foto/PDF in modalità Auto)
   const [batchState, setBatchState] = useState<BatchProgressState | null>(null);
   const [batchExceptions, setBatchExceptions] = useState<BatchExceptionItem[]>([]);
   const [activeBatchExceptionId, setActiveBatchExceptionId] = useState<string | null>(null);
@@ -191,6 +182,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
   const addPageInputRef = useRef<HTMLInputElement | null>(null);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const cropBoxRef = useRef<HTMLDivElement | null>(null);
+  const amountInputRef = useRef<HTMLInputElement | null>(null);
 
   const activePage = pages[activeIdx] || null;
 
@@ -203,6 +195,18 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
     }
   };
 
+  const toggleStrictLocal = () => {
+    setStrictLocalOnly((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(STRICT_LOCAL_KEY, next ? '1' : '0');
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+  };
+
   const resetForNextScan = () => {
     setPages([]);
     setActiveIdx(0);
@@ -211,7 +215,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
     setPdfSizeKB(0);
     setOrigFileName('Scansione.pdf');
     setAnalysis(null);
-    setSmartFallbackReason(null);
+    setDetailsOpen(false);
     setAutoDoneInfo(null);
     setBatchState(null);
     setBatchExceptions([]);
@@ -236,6 +240,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
     availCats?: string[]
   ) => {
     setAnalysis(a);
+    setDetailsOpen(false);
     if (availFolders && availFolders.length > 0) setFoldersList(availFolders);
     if (availCats && availCats.length > 0) setCategoriesList(availCats);
 
@@ -243,17 +248,12 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
     setEditFolder(a.targetFolder);
     setEditDate(a.docDate);
     setEditMerchant(a.merchant);
-    setEditAmount(a.amount > 0 ? a.amount.toFixed(2) : '');
+    setEditAmount(a.amount > 0 ? a.amount.toFixed(2).replace('.', ',') : '');
     setEditIsIncome(a.isIncome);
     setEditAddToExcel(a.shouldAddToExcel);
     setEditCategory(a.excelCategory || (availCats?.[0] ?? EXCEL_EXPENSE_CATEGORIES[0]));
   };
 
-  /**
-   * Applica il risultato della pipeline ibrida (Locale -> eventuale Escalation Drive OCR):
-   * - In `auto` + `confident`: archivia SUBITO in 1 invio.
-   * - Altrimenti: verifica anti-duplicato leggera (se non già fatta dal cloud) e apre la conferma.
-   */
   const finalizeHybridAnalysis = async (
     hybridAnalysis: ScanAnalysisResult,
     b64: string,
@@ -262,7 +262,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
     availCats?: string[]
   ) => {
     if (mode === 'auto' && hybridAnalysis.confident) {
-      setProgressLabel('Archiviazione rapida su Google Drive...');
+      setProgressLabel('Archiviazione su Google Drive...');
       setProgressPct(94);
 
       const res = await commitScanRemote(creds, {
@@ -291,10 +291,9 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
       return;
     }
 
-    // Se non è già passato dall'OCR Drive (che include già il controllo duplicati), fa check leggero
     let enriched = { ...hybridAnalysis };
     if (enriched.amount > 0 && enriched.sourceType !== 'cloud_ocr') {
-      setProgressLabel('Controllo anti-duplicati Excel (solo data e importo)...');
+      setProgressLabel('Controllo anti-duplicati...');
       setProgressPct(93);
       const dup = await checkScanDuplicateRemote(
         creds,
@@ -307,30 +306,15 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
           ...enriched,
           duplicateFound: dup,
           shouldAddToExcel: false,
-          advice: `✅ Già presente nell'Excel Finanze (${dup.d} · ${dup.m} · ${dup.a < 0 ? '-' : '+'}€ ${Math.abs(dup.a).toFixed(2)}): verrà salvato solo il PDF.`,
+          advice: `Già presente sul conto (${dup.d} · ${dup.m}): archivia solo il PDF.`,
         };
       }
-    }
-
-    if (mode === 'auto' && !hybridAnalysis.confident) {
-      setSmartFallbackReason(
-        hybridAnalysis.docKind === 'scontrino'
-          ? 'Anche dopo la doppia verifica, conferma totale o metodo di pagamento (Contanti / Carta).'
-          : 'Documento non riconosciuto con certezza: scegli la cartella prima di archiviare.'
-      );
-    } else {
-      setSmartFallbackReason(null);
     }
 
     populateConfirmForm(enriched, availFolders, availCats);
     setStage('confirm');
   };
 
-  /**
-   * CODA BATCH IBRIDA ("Sole Eccezioni"):
-   * Elabora N file (foto e/o PDF) in sequenza. Archivia subito tutti quelli sicuri
-   * (in locale o tramite escalation OCR Drive) e raccoglie SOLO i pochi dubbi da confermare.
-   */
   const runBatchQueue = async (files: File[]) => {
     setErrorMsg(null);
     setPages([]);
@@ -349,7 +333,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
       total: files.length,
       processed: 0,
       currentFileName: files[0]?.name || '',
-      currentStepLabel: 'Avvio coda ibrida sul dispositivo...',
+      currentStepLabel: 'Avvio coda sul dispositivo...',
       archivedLocal: 0,
       archivedEscalated: 0,
       errors: [],
@@ -363,19 +347,24 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
           ? {
               ...prev,
               currentFileName: f.name,
-              currentStepLabel: 'Analisi locale sul dispositivo...',
+              currentStepLabel: 'Lettura sul dispositivo...',
             }
           : prev
       );
 
       try {
-        const res = await processSingleFileHybrid(creds, f, (lbl) => {
-          setBatchState((prev) => (prev ? { ...prev, currentStepLabel: lbl } : prev));
-        });
+        const res = await processSingleFileHybrid(
+          creds,
+          f,
+          (lbl) => {
+            setBatchState((prev) => (prev ? { ...prev, currentStepLabel: lbl } : prev));
+          },
+          { strictLocalOnly }
+        );
 
         if (res.analysis.confident) {
           setBatchState((prev) =>
-            prev ? { ...prev, currentStepLabel: 'Archiviazione su Google Drive...' } : prev
+            prev ? { ...prev, currentStepLabel: 'Archiviazione su Drive...' } : prev
           );
           const committed = await commitScanRemote(creds, {
             pdfBase64: res.pdfBase64,
@@ -411,7 +400,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
           setBatchExceptions([...collectedExceptions]);
         }
       } catch (err) {
-        errors.push(`${f.name}: ${err instanceof Error ? err.message : 'errore elaborazione'}`);
+        errors.push(`${f.name}: ${err instanceof Error ? err.message : 'errore'}`);
       }
 
       setBatchState({
@@ -419,7 +408,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
         total: files.length,
         processed: i + 1,
         currentFileName: f.name,
-        currentStepLabel: i + 1 < files.length ? 'Passo al file successivo...' : 'Elaborazione completata',
+        currentStepLabel: i + 1 < files.length ? 'File successivo...' : 'Completato',
         archivedLocal,
         archivedEscalated,
         errors: [...errors],
@@ -435,21 +424,13 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
     setOrigFileName(item.origFileName);
     setPages([]);
     setErrorMsg(null);
-    setSmartFallbackReason(
-      `Eccezione Batch (${item.origFileName}): conferma i dati e passa subito alla prossima.`
-    );
     populateConfirmForm(item.analysis, item.availableFolders, item.availableCategories);
     setStage('confirm');
   };
 
-  /**
-   * Elabora le pagine immagine (1 documento singolo o multipagina manuale)
-   * con pipeline Ibrida: Locale -> eventuale Escalation OCR privato Drive.
-   */
   const processImageDraftsHybrid = async (drafts: ScannedPageDraft[], sourceName: string) => {
     setErrorMsg(null);
-    setSmartFallbackReason(null);
-    setProgressLabel('Raddrizzamento prospettico e filtro nitido in locale...');
+    setProgressLabel('Ritaglio e miglioramento immagine...');
     setProgressPct(15);
     setStage('analyzing');
 
@@ -459,7 +440,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
         warpAndEnhanceDocument(pg.sourceCanvas, pg.corners, pg.filter)
       );
 
-      setProgressLabel('Creazione PDF compatto nella RAM del dispositivo...');
+      setProgressLabel('Creazione PDF...');
       setProgressPct(32);
       const { pdfBase64: b64, byteLength } = await buildPdfBase64FromJpegPages(processed);
       setPdfBase64(b64);
@@ -475,11 +456,10 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
         }
       );
 
-      setProgressLabel('Classificazione locale del documento...');
+      setProgressLabel('Classificazione locale...');
       setProgressPct(82);
       const localAnalysis = analyzeScannedTextLocally(ocrRes.text, sourceName, 'local_ocr_photo');
 
-      // Livello 2: Escalation automatica su OCR privato Drive SOLO se il locale non è sicuro
       const hybrid = await runHybridEscalationIfNeeded(
         creds,
         localAnalysis,
@@ -488,7 +468,8 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
         (lbl, p01) => {
           setProgressLabel(lbl);
           if (typeof p01 === 'number') setProgressPct(Math.round(p01 * 100));
-        }
+        },
+        { strictLocalOnly, rawText: ocrRes.text }
       );
 
       await finalizeHybridAnalysis(
@@ -511,7 +492,6 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
     if (arr.length === 0) return;
     setErrorMsg(null);
 
-    // In modalità Auto da 'pick', se selezioni 2+ foto -> Coda Batch ("Sole Eccezioni")!
     if (mode === 'auto' && stage === 'pick' && arr.length > 1) {
       await runBatchQueue(arr);
       return;
@@ -550,7 +530,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
         setStage('crop');
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Impossibile caricare la foto selezionata.');
+      setErrorMsg(err instanceof Error ? err.message : 'Impossibile caricare la foto.');
     }
   };
 
@@ -560,7 +540,6 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
     );
     if (pdfs.length === 0) return;
 
-    // Più PDF insieme in Auto -> Coda Batch!
     if (mode === 'auto' && pdfs.length > 1) {
       await runBatchQueue(pdfs);
       return;
@@ -568,10 +547,9 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
 
     const file = pdfs[0];
     setErrorMsg(null);
-    setSmartFallbackReason(null);
     setPages([]);
     setOrigFileName(file.name);
-    setProgressLabel('Verifica formato PDF in locale...');
+    setProgressLabel('Verifica PDF sul dispositivo...');
     setProgressPct(10);
     setStage('analyzing');
 
@@ -591,15 +569,12 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
 
       const sourceType: ScanSourceType = extracted.isDigital ? 'digital_pdf' : 'local_ocr_pdf';
       setProgressLabel(
-        extracted.isDigital
-          ? 'PDF digitale rilevato! Classificazione istantanea in locale...'
-          : 'Classificazione locale del PDF scansionato...'
+        extracted.isDigital ? 'PDF digitale riconosciuto!' : 'Classificazione locale...'
       );
       setProgressPct(82);
 
       const localAnalysis = analyzeScannedTextLocally(extracted.text, file.name, sourceType);
 
-      // Se è un PDF digitale resta 100% locale; se è un PDF scansionato incerto, scala su OCR Drive
       const hybrid = await runHybridEscalationIfNeeded(
         creds,
         localAnalysis,
@@ -608,7 +583,8 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
         (lbl, p01) => {
           setProgressLabel(lbl);
           if (typeof p01 === 'number') setProgressPct(Math.round(p01 * 100));
-        }
+        },
+        { strictLocalOnly, rawText: extracted.text }
       );
 
       await finalizeHybridAnalysis(
@@ -619,7 +595,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
         hybrid.availableCategories
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Errore analisi locale del PDF.');
+      setErrorMsg(err instanceof Error ? err.message : 'Errore analisi PDF.');
       setStage('pick');
     }
   };
@@ -635,7 +611,6 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
         res.availableFolders,
         res.availableCategories
       );
-      setSmartFallbackReason(null);
     } catch (err) {
       setErrorMsg(
         `OCR privato Drive non riuscito: ${err instanceof Error ? err.message : String(err)}`
@@ -740,7 +715,6 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
         sourceType: analysis?.sourceType,
       });
 
-      // Se stavamo risolvendo un'eccezione della Coda Batch, passa subito alla prossima!
       if (activeBatchExceptionId) {
         const remaining = batchExceptions.filter((x) => x.id !== activeBatchExceptionId);
         setBatchExceptions(remaining);
@@ -779,7 +753,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
       const res = await undoLastOperationRemote(creds, 'scanner_docs_cloud');
       onCompleted(res.state, res.message || 'Scansione annullata e rimossa da Drive.');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Impossibile annullare l’archiviazione.');
+      setErrorMsg(err instanceof Error ? err.message : 'Impossibile annullare.');
       setUndoingAuto(false);
     }
   };
@@ -800,81 +774,105 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
     onClose();
   };
 
-  const srcBadge = sourceTypeBadge(analysis?.sourceType || autoDoneInfo?.sourceType);
+  const srcMeta = shortSourceLabel(analysis?.sourceType || autoDoneInfo?.sourceType);
+  const parsedEditAmt = parseFloat(String(editAmount).replace(',', '.')) || 0;
+
+  // Titolo dinamico barra superiore Apple iOS
+  const navTitle =
+    stage === 'pick'
+      ? 'Nuova Scansione'
+      : stage === 'crop'
+      ? 'Ritaglio'
+      : stage === 'analyzing'
+      ? 'Elaborazione'
+      : stage === 'batch'
+      ? 'Coda File'
+      : stage === 'done'
+      ? 'Completato'
+      : analysis?.docKind === 'scontrino'
+      ? 'Scontrino'
+      : analysis?.docKindLabel || 'Conferma';
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-2 sm:p-4">
-      <div className="w-full max-w-2xl rounded-3xl border border-white/12 bg-slate-900 shadow-2xl flex flex-col max-h-[94dvh] overflow-hidden">
-        {/* Header Modale + Selettore Rapida (Auto) / Manuale */}
-        <div className="px-5 py-4 border-b border-white/[0.08] flex flex-col gap-3 shrink-0">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-emerald-500 to-indigo-500 flex items-center justify-center shrink-0">
-                <Camera className="h-4 w-4 text-white" />
-              </div>
-              <div className="min-w-0">
-                <h3 className="text-sm sm:text-base font-semibold text-white truncate">
-                  Scanner Documenti, Scontrini &amp; PDF
-                </h3>
-                <p className="text-[11px] text-slate-400 flex items-center gap-1.5 truncate">
-                  <Lock className="h-3 w-3 text-emerald-400 shrink-0" />
-                  <span>Ibrido Local-First · Escalation OCR Drive solo se serve</span>
-                </p>
-              </div>
-            </div>
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4">
+      <div className="w-full max-w-lg rounded-t-[24px] sm:rounded-[26px] bg-[#1c1c1e] border border-white/[0.08] shadow-2xl flex flex-col max-h-[94dvh] overflow-hidden text-white">
+        {/* Grabber stile iOS Sheet (solo mobile) */}
+        <div className="pt-2 pb-0.5 flex justify-center sm:hidden shrink-0">
+          <div className="w-9 h-1 rounded-full bg-white/25" />
+        </div>
 
-            <button
-              type="button"
-              onClick={handleCloseModal}
-              className="rounded-xl p-2 text-slate-400 hover:bg-white/10 hover:text-white transition cursor-pointer shrink-0"
-            >
-              <X className="h-4 w-4" />
-            </button>
+        {/* Barra di Navigazione stile Apple iOS */}
+        <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between gap-2 shrink-0">
+          <div className="w-20 flex items-center justify-start">
+            {stage === 'confirm' && activeBatchExceptionId ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveBatchExceptionId(null);
+                  setStage('batch');
+                }}
+                className="text-[15px] text-[#0a84ff] inline-flex items-center gap-0.5 cursor-pointer"
+              >
+                <ChevronLeft className="h-4 w-4 -ml-1" /> Coda
+              </button>
+            ) : stage === 'confirm' && pages.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setStage('crop')}
+                className="text-[15px] text-[#0a84ff] inline-flex items-center gap-0.5 cursor-pointer"
+              >
+                <ChevronLeft className="h-4 w-4 -ml-1" /> Ritaglio
+              </button>
+            ) : stage === 'crop' ? (
+              <button
+                type="button"
+                onClick={resetForNextScan}
+                className="text-[15px] text-[#0a84ff] inline-flex items-center gap-0.5 cursor-pointer"
+              >
+                <ChevronLeft className="h-4 w-4 -ml-1" /> Indietro
+              </button>
+            ) : null}
           </div>
 
-          {(stage === 'pick' || stage === 'crop') && (
-            <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-white/10 bg-slate-950/90 p-1">
+          <h3 className="text-[16px] font-semibold tracking-tight text-white truncate text-center">
+            {navTitle}
+          </h3>
+
+          <div className="w-20 flex items-center justify-end">
+            {stage === 'done' ? (
               <button
                 type="button"
-                onClick={() => updateMode('auto')}
-                className={`rounded-xl px-3 py-2 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                  mode === 'auto'
-                    ? 'bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 shadow'
-                    : 'text-slate-400 hover:text-white'
-                }`}
+                onClick={handleCloseModal}
+                className="text-[15px] font-semibold text-[#0a84ff] cursor-pointer"
               >
-                <Zap className="h-3.5 w-3.5" />
-                Rapida (Auto + Batch)
+                Fine
               </button>
+            ) : (
               <button
                 type="button"
-                onClick={() => updateMode('manual')}
-                className={`rounded-xl px-3 py-2 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                  mode === 'manual'
-                    ? 'bg-indigo-500 text-white shadow'
-                    : 'text-slate-400 hover:text-white'
-                }`}
+                onClick={handleCloseModal}
+                aria-label="Chiudi"
+                className="h-7 w-7 rounded-full bg-[#2c2c2e] hover:bg-[#3a3a3c] flex items-center justify-center text-[#8e8e93] hover:text-white transition cursor-pointer"
               >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-                Manuale
+                <X className="h-4 w-4" />
               </button>
-            </div>
-          )}
+            )}
+          </div>
         </div>
 
         {/* Corpo Scorrevole */}
-        <div className="p-5 overflow-y-auto space-y-4 flex-1">
+        <div className="px-4 py-4 overflow-y-auto space-y-4 flex-1">
           {errorMsg && (
-            <div className="rounded-2xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-200 flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
+            <div className="rounded-xl bg-[#ff453a]/15 border border-[#ff453a]/30 px-3.5 py-2.5 text-[13px] text-[#ff9f9a] flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-[#ff453a]" />
               <span>{errorMsg}</span>
             </div>
           )}
 
-          {/* STEP 1: SCELTA FOTO DIRETTA, GALLERIA O PDF */}
+          {/* ==================== STEP 1: SCELTA ==================== */}
           {stage === 'pick' && (
             <div
-              className="space-y-3 py-1"
+              className="space-y-4"
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => {
                 e.preventDefault();
@@ -894,24 +892,40 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                 }
               }}
             >
-              <div
-                className={`rounded-2xl border px-3.5 py-2.5 text-xs leading-relaxed ${
-                  mode === 'auto'
-                    ? 'border-emerald-500/25 bg-emerald-500/[0.07] text-emerald-100'
-                    : 'border-indigo-500/25 bg-indigo-500/[0.07] text-indigo-100'
-                }`}
-              >
-                {mode === 'auto' ? (
-                  <>
-                    <strong>Ibrido Local-First (1 o 50 file):</strong> legge prima sul dispositivo; se uno scontrino è sbiadito scala in automatico sull&apos;OCR privato Drive. Archivia subito i file sicuri e ti chiede conferma <strong>solo per eventuali dubbi</strong>.
-                  </>
-                ) : (
-                  <>
-                    <strong>Controllo totale:</strong> regola i 4 angoli, ruota, scegli il filtro, unisci più pagine in un unico PDF e verifica ogni campo prima del salvataggio.
-                  </>
-                )}
+              {/* Segmented Control iOS: Automatica / Manuale */}
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 rounded-[10px] bg-white/[0.1] p-[2px] text-[13px] font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => updateMode('auto')}
+                    className={`py-1.5 rounded-[8px] transition cursor-pointer ${
+                      mode === 'auto'
+                        ? 'bg-[#636366] text-white shadow'
+                        : 'text-[#aeaeb2] hover:text-white'
+                    }`}
+                  >
+                    Automatica
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateMode('manual')}
+                    className={`py-1.5 rounded-[8px] transition cursor-pointer ${
+                      mode === 'manual'
+                        ? 'bg-[#636366] text-white shadow'
+                        : 'text-[#aeaeb2] hover:text-white'
+                    }`}
+                  >
+                    Manuale
+                  </button>
+                </div>
+                <p className="text-center text-[12px] text-[#8e8e93] px-2">
+                  {mode === 'auto'
+                    ? '1 o 50 file: legge sul dispositivo, archivia subito e ti chiede conferma solo se ha dubbi.'
+                    : 'Regola manualmente bordi, filtri, multipagina e verifica ogni campo prima di salvare.'}
+                </p>
               </div>
 
+              {/* Input nascosti */}
               <input
                 ref={cameraInputRef}
                 type="file"
@@ -946,92 +960,118 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                 }}
               />
 
+              {/* Bottone Primario Apple Blue: Scatta Foto */}
               <button
                 type="button"
                 onClick={() => cameraInputRef.current?.click()}
-                className="w-full rounded-2xl border border-emerald-500/35 bg-gradient-to-br from-emerald-500/20 to-indigo-500/15 hover:from-emerald-500/30 hover:to-indigo-500/25 p-5 text-left transition cursor-pointer group"
+                className="w-full rounded-[16px] bg-[#0a84ff] hover:bg-[#2191ff] active:scale-[0.99] p-4 flex items-center gap-3.5 text-left transition cursor-pointer shadow-lg"
               >
-                <div className="flex items-center gap-4">
-                  <div className="h-12 w-12 rounded-2xl bg-emerald-500/25 border border-emerald-400/35 flex items-center justify-center shrink-0 group-hover:scale-105 transition">
-                    <Camera className="h-6 w-6 text-emerald-300" />
-                  </div>
-                  <div>
-                    <div className="text-sm sm:text-base font-semibold text-white">
-                      Scatta Foto Subito
-                    </div>
-                    <div className="text-xs text-slate-300 mt-0.5 leading-relaxed">
-                      Apre subito la fotocamera per <strong>scontrini</strong> e <strong>documenti cartacei</strong>.
-                    </div>
-                  </div>
+                <div className="h-11 w-11 rounded-[12px] bg-white/20 flex items-center justify-center shrink-0">
+                  <Camera className="h-6 w-6 text-white" />
+                </div>
+                <div>
+                  <div className="text-[16px] font-semibold text-white">Scatta Foto</div>
+                  <div className="text-[12px] text-white/80">Scontrini, referti e documenti cartacei</div>
                 </div>
               </button>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Lista Raggruppata iOS: Libreria Foto + File PDF */}
+              <div className="rounded-[12px] bg-[#2c2c2e] overflow-hidden divide-y divide-white/[0.08]">
                 <button
                   type="button"
                   onClick={() => galleryInputRef.current?.click()}
-                  className="rounded-2xl border border-white/10 bg-white/[0.04] hover:bg-white/[0.08] p-4 text-left transition cursor-pointer group"
+                  className="w-full px-4 py-3.5 flex items-center justify-between hover:bg-white/[0.04] transition cursor-pointer"
                 >
                   <div className="flex items-center gap-3">
-                    <div className="h-10 w-10 rounded-xl bg-teal-500/15 border border-teal-400/25 flex items-center justify-center shrink-0 group-hover:scale-105 transition">
-                      <Image className="h-5 w-5 text-teal-300" />
+                    <div className="h-8 w-8 rounded-lg bg-[#30d158]/20 flex items-center justify-center text-[#30d158]">
+                      <Image className="h-4 w-4" />
                     </div>
-                    <div>
-                      <div className="text-sm font-semibold text-white">
-                        {mode === 'auto' ? 'Galleria (1 o Batch)' : 'Galleria / Multipagina'}
-                      </div>
-                      <div className="text-[11px] text-slate-400 mt-0.5">
-                        {mode === 'auto'
-                          ? 'Seleziona anche 20–50 foto insieme'
-                          : 'Unisci più foto in un unico PDF'}
+                    <div className="text-left">
+                      <div className="text-[15px] text-white">Libreria Foto</div>
+                      <div className="text-[12px] text-[#8e8e93]">
+                        {mode === 'auto' ? 'Seleziona 1 o più foto (Batch)' : 'Unisci più foto in un unico PDF'}
                       </div>
                     </div>
                   </div>
+                  <ChevronRight className="h-4 w-4 text-[#636366]" />
                 </button>
 
                 <button
                   type="button"
                   onClick={() => pdfInputRef.current?.click()}
-                  className="rounded-2xl border border-white/10 bg-white/[0.04] hover:bg-white/[0.08] p-4 text-left transition cursor-pointer group"
+                  className="w-full px-4 py-3.5 flex items-center justify-between hover:bg-white/[0.04] transition cursor-pointer"
                 >
                   <div className="flex items-center gap-3">
-                    <div className="h-10 w-10 rounded-xl bg-indigo-500/15 border border-indigo-400/25 flex items-center justify-center shrink-0 group-hover:scale-105 transition">
-                      <FileUp className="h-5 w-5 text-indigo-300" />
+                    <div className="h-8 w-8 rounded-lg bg-[#5e5ce6]/25 flex items-center justify-center text-[#7d7aff]">
+                      <FileUp className="h-4 w-4" />
                     </div>
-                    <div>
-                      <div className="text-sm font-semibold text-white">Carica PDF</div>
-                      <div className="text-[11px] text-slate-400 mt-0.5">
-                        Rileva subito i PDF digitali (anche multipli)
+                    <div className="text-left">
+                      <div className="text-[15px] text-white">Scegli File PDF</div>
+                      <div className="text-[12px] text-[#8e8e93]">
+                        Riconosce subito i PDF digitali (anche multipli)
                       </div>
                     </div>
                   </div>
+                  <ChevronRight className="h-4 w-4 text-[#636366]" />
+                </button>
+              </div>
+
+              {/* Interruttore Privacy "Solo Locale" stile Impostazioni iOS */}
+              <div className="rounded-[12px] bg-[#2c2c2e] px-4 py-3 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="h-8 w-8 rounded-lg bg-[#30d158]/15 flex items-center justify-center text-[#30d158] shrink-0">
+                    <ShieldCheck className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[14px] font-medium text-white">Solo Locale (No OCR Drive)</div>
+                    <div className="text-[11px] text-[#8e8e93] leading-snug">
+                      {strictLocalOnly
+                        ? 'Attivo: zero chiamate OCR verso Drive, 100% sul dispositivo.'
+                        : 'Ibrido: usa OCR Drive solo se una foto è illeggibile (mai su dati sensibili).'}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={strictLocalOnly}
+                  onClick={toggleStrictLocal}
+                  className={`relative inline-flex h-[31px] w-[51px] shrink-0 cursor-pointer rounded-full p-[2px] transition-colors ${
+                    strictLocalOnly ? 'bg-[#30d158]' : 'bg-[#39393d]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-[27px] w-[27px] transform rounded-full bg-white shadow transition ${
+                      strictLocalOnly ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
                 </button>
               </div>
             </div>
           )}
 
-          {/* STEP 2: RITAGLIO PROSPETTICO 4 ANGOLI (MODALITÀ MANUALE) */}
+          {/* ==================== STEP 2: RITAGLIO (MANUALE) ==================== */}
           {stage === 'crop' && activePage && (
-            <div className="space-y-4">
+            <div className="space-y-3.5">
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="inline-flex rounded-xl border border-white/10 bg-slate-950 p-1">
+                <div className="inline-flex rounded-[9px] bg-white/[0.1] p-[2px] text-[12px] font-semibold">
                   <button
                     type="button"
                     onClick={() => setViewMode('corners')}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer ${
-                      viewMode === 'corners' ? 'bg-indigo-500 text-white' : 'text-slate-400 hover:text-white'
+                    className={`rounded-[7px] px-3 py-1 inline-flex items-center gap-1 transition cursor-pointer ${
+                      viewMode === 'corners' ? 'bg-[#636366] text-white' : 'text-[#aeaeb2]'
                     }`}
                   >
-                    <Crop className="h-3.5 w-3.5" /> 1. Regola Bordi
+                    <Crop className="h-3.5 w-3.5" /> Bordi
                   </button>
                   <button
                     type="button"
                     onClick={() => setViewMode('preview')}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer ${
-                      viewMode === 'preview' ? 'bg-emerald-500 text-slate-950 font-semibold' : 'text-slate-400 hover:text-white'
+                    className={`rounded-[7px] px-3 py-1 inline-flex items-center gap-1 transition cursor-pointer ${
+                      viewMode === 'preview' ? 'bg-[#636366] text-white' : 'text-[#aeaeb2]'
                     }`}
                   >
-                    <Eye className="h-3.5 w-3.5" /> 2. Anteprima Scanner
+                    <Eye className="h-3.5 w-3.5" /> Anteprima
                   </button>
                 </div>
 
@@ -1039,31 +1079,28 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                   <button
                     type="button"
                     onClick={rotateActivePage}
-                    title="Ruota di 90°"
-                    className="rounded-xl border border-white/10 bg-white/[0.05] hover:bg-white/10 px-2.5 py-1.5 text-xs text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                    className="rounded-lg bg-[#2c2c2e] hover:bg-[#3a3a3c] px-2.5 py-1.5 text-[12px] text-white inline-flex items-center gap-1 cursor-pointer"
                   >
                     <RotateCw className="h-3.5 w-3.5" /> Ruota
                   </button>
                   <button
                     type="button"
                     onClick={resetActiveCornersFull}
-                    title="Seleziona pagina intera"
-                    className="rounded-xl border border-white/10 bg-white/[0.05] hover:bg-white/10 px-2.5 py-1.5 text-xs text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                    className="rounded-lg bg-[#2c2c2e] hover:bg-[#3a3a3c] px-2.5 py-1.5 text-[12px] text-white inline-flex items-center gap-1 cursor-pointer"
                   >
                     <Maximize2 className="h-3.5 w-3.5" /> Tutto
                   </button>
                   <button
                     type="button"
                     onClick={removeActivePage}
-                    title="Rimuovi questa pagina"
-                    className="rounded-xl border border-rose-500/25 bg-rose-500/10 hover:bg-rose-500/20 p-1.5 text-rose-300 cursor-pointer"
+                    className="rounded-lg bg-[#ff453a]/15 hover:bg-[#ff453a]/25 p-1.5 text-[#ff453a] cursor-pointer"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
               </div>
 
-              <div className="rounded-2xl bg-slate-950 border border-white/10 p-3 flex justify-center items-center min-h-[280px]">
+              <div className="rounded-[14px] bg-black p-3 flex justify-center items-center min-h-[260px]">
                 {viewMode === 'corners' ? (
                   <div
                     ref={cropBoxRef}
@@ -1073,15 +1110,14 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                         handlePointerMoveCorner(e.clientX, e.clientY);
                       }
                     }}
-                    className="relative inline-block select-none touch-none max-h-[52dvh]"
+                    className="relative inline-block select-none touch-none max-h-[48dvh]"
                   >
                     <img
                       src={activePage.sourcePreviewUrl}
                       alt="Documento originale"
                       draggable={false}
-                      className="max-h-[52dvh] w-auto rounded-lg block pointer-events-none"
+                      className="max-h-[48dvh] w-auto rounded-lg block pointer-events-none"
                     />
-
                     <svg
                       viewBox="0 0 100 100"
                       preserveAspectRatio="none"
@@ -1089,12 +1125,11 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                     >
                       <polygon
                         points={activePage.corners.map((c) => `${c.x * 100},${c.y * 100}`).join(' ')}
-                        fill="rgba(16, 185, 129, 0.16)"
-                        stroke="#34d399"
-                        strokeWidth="0.9"
+                        fill="rgba(10, 132, 255, 0.16)"
+                        stroke="#0a84ff"
+                        strokeWidth="1"
                       />
                     </svg>
-
                     {activePage.corners.map((pt, cIdx) => (
                       <div
                         key={cIdx}
@@ -1104,13 +1139,10 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                           (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
                           setDraggingCorner(cIdx);
                         }}
-                        style={{
-                          left: `${pt.x * 100}%`,
-                          top: `${pt.y * 100}%`,
-                        }}
+                        style={{ left: `${pt.x * 100}%`, top: `${pt.y * 100}%` }}
                         className="absolute -translate-x-1/2 -translate-y-1/2 h-8 w-8 rounded-full flex items-center justify-center cursor-grab active:cursor-grabbing"
                       >
-                        <span className="h-5 w-5 rounded-full bg-emerald-400 border-[3px] border-slate-950 shadow-lg" />
+                        <span className="h-5 w-5 rounded-full bg-[#0a84ff] border-[3px] border-white shadow-lg" />
                       </div>
                     ))}
                   </div>
@@ -1118,7 +1150,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                   <img
                     src={liveWarpedPreviewUrl}
                     alt="Anteprima scannerizzata"
-                    className="max-h-[52dvh] w-auto rounded-lg shadow-xl border border-white/15"
+                    className="max-h-[48dvh] w-auto rounded-lg shadow-xl"
                   />
                 )}
               </div>
@@ -1127,9 +1159,9 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                 <div className="flex items-center gap-1.5">
                   {(
                     [
-                      ['magic', '✨ Nitido (Magic)'],
-                      ['bw', '🖤 B/N Scontrino'],
-                      ['color', '🎨 Foto Colore'],
+                      ['magic', 'Nitido'],
+                      ['bw', 'B/N'],
+                      ['color', 'Colore'],
                     ] as [ScanFilterMode, string][]
                   ).map(([fMode, label]) => (
                     <button
@@ -1139,10 +1171,10 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                         updateActiveFilter(fMode);
                         setViewMode('preview');
                       }}
-                      className={`rounded-xl px-3 py-1.5 text-xs font-medium border transition cursor-pointer ${
+                      className={`rounded-lg px-3 py-1.5 text-[12px] font-medium transition cursor-pointer ${
                         activePage.filter === fMode
-                          ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
-                          : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white'
+                          ? 'bg-[#0a84ff] text-white'
+                          : 'bg-[#2c2c2e] text-[#aeaeb2] hover:text-white'
                       }`}
                     >
                       {label}
@@ -1158,8 +1190,8 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                       onClick={() => setActiveIdx(idx)}
                       className={`h-7 w-7 rounded-lg text-xs font-semibold transition cursor-pointer ${
                         idx === activeIdx
-                          ? 'bg-indigo-500 text-white'
-                          : 'bg-white/[0.06] text-slate-400 hover:text-white'
+                          ? 'bg-[#0a84ff] text-white'
+                          : 'bg-[#2c2c2e] text-[#8e8e93] hover:text-white'
                       }`}
                     >
                       {idx + 1}
@@ -1180,9 +1212,9 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                   <button
                     type="button"
                     onClick={() => addPageInputRef.current?.click()}
-                    className="rounded-lg border border-dashed border-white/20 hover:border-indigo-400 px-2.5 py-1 text-xs text-slate-300 inline-flex items-center gap-1 cursor-pointer"
+                    className="rounded-lg bg-[#2c2c2e] hover:bg-[#3a3a3c] px-2.5 py-1.5 text-[12px] text-[#0a84ff] inline-flex items-center gap-1 cursor-pointer"
                   >
-                    <ImagePlus className="h-3.5 w-3.5 text-indigo-400" /> + Pagina
+                    <ImagePlus className="h-3.5 w-3.5" /> Pagina
                   </button>
                 </div>
               </div>
@@ -1190,64 +1222,61 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
               <button
                 type="button"
                 onClick={() => void processImageDraftsHybrid(pages, origFileName)}
-                className="w-full rounded-2xl bg-gradient-to-r from-emerald-500 to-indigo-500 hover:from-emerald-400 hover:to-indigo-400 py-3.5 text-sm font-semibold text-white shadow-lg flex items-center justify-center gap-2 transition cursor-pointer"
+                className="w-full h-[50px] rounded-[14px] bg-[#0a84ff] hover:bg-[#2191ff] text-[16px] font-semibold text-white transition cursor-pointer"
               >
-                <Sparkles className="h-4 w-4" />
-                Crea PDF ({pages.length} {pages.length === 1 ? 'pagina' : 'pagine'}) e Analizza →
+                Continua ({pages.length} {pages.length === 1 ? 'pagina' : 'pagine'})
               </button>
             </div>
           )}
 
-          {/* STEP 2.5: ANALISI IBRIDA IN CORSO */}
+          {/* ==================== STEP 2.5: ANALISI IN CORSO ==================== */}
           {stage === 'analyzing' && (
             <div className="py-12 flex flex-col items-center justify-center text-center space-y-4">
-              <div className="h-14 w-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center">
-                <Loader2 className="h-7 w-7 animate-spin text-emerald-400" />
-              </div>
+              <Loader2 className="h-8 w-8 animate-spin text-[#0a84ff]" />
               <div className="space-y-1">
-                <div className="text-sm font-semibold text-white">{progressLabel}</div>
-                <p className="text-xs text-slate-400 max-w-sm">
-                  Motore Local-First: prima legge sul dispositivo, poi usa l&apos;OCR privato Drive solo se necessario.
+                <div className="text-[15px] font-semibold text-white">{progressLabel}</div>
+                <p className="text-[12px] text-[#8e8e93] max-w-xs">
+                  {strictLocalOnly
+                    ? 'Modalità Solo Locale attiva sul dispositivo.'
+                    : 'Lettura privata sul dispositivo.'}
                 </p>
               </div>
-              <div className="w-full max-w-xs h-1.5 rounded-full bg-white/10 overflow-hidden">
+              <div className="w-full max-w-[240px] h-1.5 rounded-full bg-white/10 overflow-hidden">
                 <div
-                  className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-indigo-400 transition-all duration-300"
+                  className="h-full rounded-full bg-[#0a84ff] transition-all duration-300"
                   style={{ width: `${Math.max(8, Math.min(100, progressPct))}%` }}
                 />
               </div>
             </div>
           )}
 
-          {/* STEP BATCH: CODA MULTI-FILE ("SOLE ECCEZIONI") */}
+          {/* ==================== STEP BATCH: CODA MULTI-FILE ==================== */}
           {stage === 'batch' && batchState && (
-            <div className="space-y-4 py-2">
-              <div className="rounded-2xl border border-white/10 bg-slate-950/80 p-5 space-y-3.5">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    {batchState.running ? (
-                      <Loader2 className="h-5 w-5 animate-spin text-emerald-400 shrink-0" />
-                    ) : (
-                      <Layers className="h-5 w-5 text-emerald-400 shrink-0" />
-                    )}
-                    <div className="min-w-0">
-                      <div className="text-sm font-semibold text-white">
-                        {batchState.running
-                          ? `Elaborazione ${batchState.processed + 1} di ${batchState.total}...`
-                          : `Coda completata (${batchState.processed}/${batchState.total})`}
-                      </div>
-                      <div className="text-xs text-slate-400 truncate">
-                        {batchState.running
-                          ? `${batchState.currentFileName} · ${batchState.currentStepLabel}`
-                          : 'I file sicuri sono già archiviati su Drive.'}
-                      </div>
+            <div className="space-y-4">
+              <div className="rounded-[14px] bg-[#2c2c2e] p-4 space-y-3">
+                <div className="flex items-center gap-3">
+                  {batchState.running ? (
+                    <Loader2 className="h-5 w-5 animate-spin text-[#0a84ff] shrink-0" />
+                  ) : (
+                    <Layers className="h-5 w-5 text-[#30d158] shrink-0" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[15px] font-semibold text-white">
+                      {batchState.running
+                        ? `File ${batchState.processed + 1} di ${batchState.total}`
+                        : `Completati ${batchState.processed} di ${batchState.total}`}
+                    </div>
+                    <div className="text-[12px] text-[#8e8e93] truncate">
+                      {batchState.running
+                        ? `${batchState.currentFileName} · ${batchState.currentStepLabel}`
+                        : 'Tutti i file sicuri sono già archiviati.'}
                     </div>
                   </div>
                 </div>
 
-                <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden">
+                <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
                   <div
-                    className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-indigo-400 transition-all duration-300"
+                    className="h-full rounded-full bg-[#0a84ff] transition-all duration-300"
                     style={{
                       width: `${Math.max(
                         5,
@@ -1258,69 +1287,64 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                 </div>
 
                 <div className="grid grid-cols-3 gap-2 pt-1 text-center">
-                  <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/20 p-2.5">
-                    <div className="text-lg font-bold text-emerald-300">
+                  <div className="rounded-xl bg-[#1c1c1e] p-2.5">
+                    <div className="text-[18px] font-bold text-[#30d158]">
                       {batchState.archivedLocal}
                     </div>
-                    <div className="text-[11px] text-slate-400">Archiviati Locale</div>
+                    <div className="text-[11px] text-[#8e8e93]">Locale</div>
                   </div>
-                  <div className="rounded-xl bg-indigo-500/10 border border-indigo-500/20 p-2.5">
-                    <div className="text-lg font-bold text-indigo-300">
+                  <div className="rounded-xl bg-[#1c1c1e] p-2.5">
+                    <div className="text-[18px] font-bold text-[#0a84ff]">
                       {batchState.archivedEscalated}
                     </div>
-                    <div className="text-[11px] text-slate-400">Escalation Drive</div>
+                    <div className="text-[11px] text-[#8e8e93]">OCR Drive</div>
                   </div>
-                  <div className="rounded-xl bg-amber-500/10 border border-amber-500/20 p-2.5">
-                    <div className="text-lg font-bold text-amber-300">
+                  <div className="rounded-xl bg-[#1c1c1e] p-2.5">
+                    <div className="text-[18px] font-bold text-[#ff9f0a]">
                       {batchExceptions.length}
                     </div>
-                    <div className="text-[11px] text-slate-400">Da confermare</div>
+                    <div className="text-[11px] text-[#8e8e93]">Da confermare</div>
                   </div>
                 </div>
               </div>
 
-              {/* Lista SOLO delle eccezioni dubbie */}
               {!batchState.running && batchExceptions.length > 0 && (
                 <div className="space-y-2.5">
-                  <div className="text-xs font-semibold text-amber-200 flex items-center justify-between">
-                    <span>Solo questi {batchExceptions.length} file richiedono conferma:</span>
+                  <div className="px-1 text-[12px] font-medium uppercase tracking-wider text-[#8e8e93]">
+                    Richiedono conferma ({batchExceptions.length})
                   </div>
-
-                  <div className="space-y-2 max-h-56 overflow-y-auto">
+                  <div className="rounded-[12px] bg-[#2c2c2e] overflow-hidden divide-y divide-white/[0.08] max-h-52 overflow-y-auto">
                     {batchExceptions.map((item) => (
                       <button
                         key={item.id}
                         type="button"
                         onClick={() => openBatchExceptionForConfirm(item)}
-                        className="w-full rounded-xl border border-amber-500/25 bg-amber-500/[0.06] hover:bg-amber-500/[0.14] px-3.5 py-2.5 text-left flex items-center justify-between gap-3 transition cursor-pointer"
+                        className="w-full px-4 py-3 text-left flex items-center justify-between gap-3 hover:bg-white/[0.04] transition cursor-pointer"
                       >
                         <div className="min-w-0">
-                          <div className="text-xs font-semibold text-white truncate">
+                          <div className="text-[14px] font-medium text-white truncate">
                             {item.origFileName}
                           </div>
-                          <div className="text-[11px] text-slate-400 truncate">
-                            {item.analysis.docKindLabel} · {item.analysis.targetFolder}
+                          <div className="text-[12px] text-[#8e8e93] truncate">
+                            {formatFolderLabel(item.analysis.targetFolder)}
                           </div>
                         </div>
-                        <span className="text-xs font-semibold text-amber-300 shrink-0">
-                          Conferma →
-                        </span>
+                        <ChevronRight className="h-4 w-4 text-[#ff9f0a] shrink-0" />
                       </button>
                     ))}
                   </div>
-
                   <button
                     type="button"
                     onClick={() => openBatchExceptionForConfirm(batchExceptions[0])}
-                    className="w-full rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 py-3 text-sm font-semibold text-slate-950 shadow-lg transition cursor-pointer"
+                    className="w-full h-[50px] rounded-[14px] bg-[#ff9f0a] hover:bg-[#ffb340] text-[16px] font-semibold text-black transition cursor-pointer"
                   >
-                    Conferma eccezioni in sequenza ({batchExceptions.length}) →
+                    Conferma eccezioni ({batchExceptions.length})
                   </button>
                 </div>
               )}
 
               {batchState.errors.length > 0 && (
-                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200 space-y-1">
+                <div className="rounded-xl bg-[#ff453a]/15 p-3 text-[12px] text-[#ff9f9a] space-y-1">
                   {batchState.errors.map((e, i) => (
                     <div key={i}>• {e}</div>
                   ))}
@@ -1328,331 +1352,332 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
               )}
 
               {!batchState.running && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                <div className="space-y-2">
                   <button
                     type="button"
                     onClick={resetForNextScan}
-                    className="rounded-2xl border border-white/12 bg-white/[0.05] hover:bg-white/10 py-3 text-xs font-semibold text-white transition cursor-pointer"
+                    className="w-full h-[46px] rounded-[14px] bg-[#2c2c2e] hover:bg-[#3a3a3c] text-[15px] font-medium text-white transition cursor-pointer"
                   >
                     Scansiona altri file
                   </button>
                   <button
                     type="button"
                     onClick={handleCloseModal}
-                    className="rounded-2xl bg-gradient-to-r from-emerald-500 to-indigo-500 hover:from-emerald-400 hover:to-indigo-400 py-3 text-xs font-semibold text-white transition cursor-pointer"
+                    className="w-full h-[50px] rounded-[14px] bg-[#0a84ff] hover:bg-[#2191ff] text-[16px] font-semibold text-white transition cursor-pointer"
                   >
-                    Chiudi e torna alla Dashboard
+                    Fine
                   </button>
                 </div>
               )}
             </div>
           )}
 
-          {/* STEP 3 (AUTO DONE): ARCHIVIAZIONE RAPIDA COMPLETATA */}
+          {/* ==================== STEP 3 (AUTO DONE) ==================== */}
           {stage === 'done' && autoDoneInfo && (
             <div className="py-4 space-y-5">
-              <div className="rounded-2xl border border-emerald-500/35 bg-emerald-950/30 p-5 text-center space-y-3">
-                <div className="mx-auto h-12 w-12 rounded-2xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center">
-                  <CheckCircle2 className="h-6 w-6 text-emerald-300" />
+              <div className="flex flex-col items-center text-center space-y-3">
+                <div className="h-16 w-16 rounded-full bg-[#30d158]/15 flex items-center justify-center">
+                  <Check className="h-8 w-8 text-[#30d158]" />
                 </div>
-                <div>
-                  <div className="mb-2">
-                    <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${srcBadge.tone}`}>
-                      <FileCheck2 className="h-3 w-3" /> {srcBadge.label}
-                    </span>
-                  </div>
-                  <h4 className="text-base font-semibold text-white">Archiviato in automatico!</h4>
-                  <p className="text-xs text-emerald-200/90 mt-1 font-mono break-all">
-                    {autoDoneInfo.fileName}
+                <div className="space-y-1">
+                  <h4 className="text-[20px] font-semibold text-white">Archiviato</h4>
+                  <p className="text-[13px] text-[#8e8e93]">
+                    {formatFolderLabel(autoDoneInfo.targetFolder)} ·{' '}
+                    <span className={srcMeta.color}>{srcMeta.text}</span>
                   </p>
-                  <p className="text-xs text-slate-300 mt-1.5">{autoDoneInfo.message}</p>
+                </div>
+                <div className="w-full rounded-[12px] bg-[#2c2c2e] px-3.5 py-2.5 text-[12px] font-mono text-[#aeaeb2] break-all">
+                  {autoDoneInfo.fileName}
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="space-y-2.5 pt-2">
                 <button
                   type="button"
                   onClick={resetForNextScan}
-                  className="sm:col-span-2 rounded-2xl bg-gradient-to-r from-emerald-500 to-indigo-500 hover:from-emerald-400 hover:to-indigo-400 py-3 text-sm font-semibold text-white shadow-lg flex items-center justify-center gap-2 transition cursor-pointer"
+                  className="w-full h-[50px] rounded-[14px] bg-[#0a84ff] hover:bg-[#2191ff] text-[16px] font-semibold text-white transition cursor-pointer"
                 >
-                  <Camera className="h-4 w-4" /> Scansiona un altro
+                  Scansiona un altro
                 </button>
                 <button
                   type="button"
                   disabled={undoingAuto}
                   onClick={handleUndoAutoCommit}
-                  className="rounded-2xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 py-3 text-xs font-semibold text-rose-200 flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                  className="w-full h-[44px] rounded-[14px] bg-[#2c2c2e] hover:bg-[#3a3a3c] text-[15px] font-medium text-[#ff453a] inline-flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50"
                 >
                   {undoingAuto ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-4 w-4 animate-spin" />
                   ) : (
-                    <RotateCcw className="h-3.5 w-3.5" />
+                    <RotateCcw className="h-4 w-4" />
                   )}
-                  Annulla
+                  Annulla archiviazione
                 </button>
               </div>
-
-              <button
-                type="button"
-                onClick={handleCloseModal}
-                className="w-full rounded-xl border border-white/10 bg-white/[0.04] hover:bg-white/[0.08] py-2.5 text-xs font-medium text-slate-300 transition cursor-pointer"
-              >
-                Chiudi e torna alla Dashboard
-              </button>
             </div>
           )}
 
-          {/* STEP 3 (MANUALE O SMART FALLBACK O ECCEZIONE BATCH): CONFERMA */}
+          {/* ==================== STEP 3: CONFERMA (STILE APPLE iOS) ==================== */}
           {stage === 'confirm' && analysis && (
-            <form onSubmit={handleCommit} className="space-y-4">
-              {smartFallbackReason && (
-                <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-100 flex items-start gap-2.5">
-                  <Zap className="h-4 w-4 shrink-0 text-amber-300 mt-0.5" />
-                  <span>{smartFallbackReason}</span>
+            <form id="scanner-confirm-form" onSubmit={handleCommit} className="space-y-5">
+              {/* Card Riepilogo Compatta (unico blocco al posto dei due banner giganti) */}
+              <div className="rounded-[12px] bg-[#2c2c2e] p-3.5 flex items-center gap-3">
+                <div className="h-11 w-11 rounded-[10px] bg-[#0a84ff]/15 flex items-center justify-center shrink-0">
+                  <FileText className="h-5 w-5 text-[#0a84ff]" />
                 </div>
-              )}
-
-              <div
-                className={`rounded-2xl border p-4 space-y-2 ${
-                  analysis.duplicateFound
-                    ? 'border-emerald-500/35 bg-emerald-950/30'
-                    : editAddToExcel
-                    ? 'border-amber-500/40 bg-amber-950/30'
-                    : 'border-indigo-500/30 bg-indigo-950/25'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-0.5 text-xs font-semibold text-white">
-                      <FileText className="h-3.5 w-3.5 text-emerald-400" />
-                      {analysis.docKindLabel} · PDF {pdfSizeKB} KB
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[15px] font-semibold text-white truncate">
+                      {editMerchant || analysis.docKindLabel}
                     </span>
-                    <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${srcBadge.tone}`}>
-                      <Lock className="h-3 w-3" /> {srcBadge.label}
+                    {analysis.duplicateFound ? (
+                      <span className="shrink-0 text-[11px] font-medium px-2 py-0.5 rounded-full bg-[#30d158]/15 text-[#30d158]">
+                        Già sul conto
+                      </span>
+                    ) : editAddToExcel && parsedEditAmt <= 0 ? (
+                      <span className="shrink-0 text-[11px] font-medium px-2 py-0.5 rounded-full bg-[#ff9f0a]/15 text-[#ff9f0a]">
+                        Manca importo
+                      </span>
+                    ) : editAddToExcel ? (
+                      <span className="shrink-0 text-[11px] font-medium px-2 py-0.5 rounded-full bg-[#30d158]/15 text-[#30d158]">
+                        Contanti · € {parsedEditAmt.toFixed(2).replace('.', ',')}
+                      </span>
+                    ) : analysis.docKind === 'scontrino' && parsedEditAmt <= 0 ? (
+                      <span className="shrink-0 text-[11px] font-medium px-2 py-0.5 rounded-full bg-[#ff9f0a]/15 text-[#ff9f0a]">
+                        Verifica pagamento
+                      </span>
+                    ) : (
+                      <span className="shrink-0 text-[11px] font-medium px-2 py-0.5 rounded-full bg-white/10 text-[#aeaeb2]">
+                        Solo PDF
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[12px] text-[#8e8e93] mt-0.5 flex items-center gap-1.5 flex-wrap">
+                    <span>PDF {pdfSizeKB} KB</span>
+                    <span>·</span>
+                    <span className={`inline-flex items-center gap-1 ${srcMeta.color}`}>
+                      <Lock className="h-3 w-3" /> {srcMeta.text}
                     </span>
                   </div>
-
-                  {analysis.paymentMethod !== 'SCONOSCIUTO' && (
-                    <span className="text-[11px] font-medium text-slate-300">
-                      Metodo: <strong>{analysis.paymentMethod}</strong>
-                    </span>
-                  )}
                 </div>
-                <p className="text-xs text-slate-200 leading-relaxed">{analysis.advice}</p>
-
-                {analysis.sourceType !== 'digital_pdf' && analysis.sourceType !== 'cloud_ocr' && (
-                  <div className="pt-1 flex items-center justify-between gap-2 flex-wrap">
-                    <span className="text-[11px] text-slate-400">
-                      Vuoi una seconda lettura su testo difficile?
-                    </span>
-                    <button
-                      type="button"
-                      disabled={retryingCloudOcr}
-                      onClick={handleOptionalCloudOcrRetry}
-                      className="rounded-lg border border-indigo-400/30 bg-indigo-500/15 hover:bg-indigo-500/25 px-2.5 py-1 text-[11px] font-medium text-indigo-200 inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
-                    >
-                      {retryingCloudOcr ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      ) : (
-                        <Cloud className="h-3 w-3" />
-                      )}
-                      Riprova con OCR privato Drive
-                    </button>
-                  </div>
-                )}
               </div>
 
-              <div className="space-y-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-400 mb-1">
-                    Nome File PDF Finale
-                  </label>
-                  <input
-                    required
-                    value={editFileName}
-                    onChange={(e) => setEditFileName(e.target.value)}
-                    className="w-full rounded-xl border border-white/12 bg-slate-950 px-3.5 py-2.5 text-xs sm:text-sm font-mono text-emerald-300 focus:border-indigo-500 focus:outline-none"
-                  />
+              {/* Sezione Pagamento (Apple Segmented Control: Carta / Banca vs Contanti) */}
+              <div className="space-y-2">
+                <div className="px-1 text-[12px] font-medium uppercase tracking-wider text-[#8e8e93]">
+                  Pagamento
+                </div>
+                <div className="grid grid-cols-2 rounded-[10px] bg-white/[0.1] p-[2px] text-[13px] font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setEditAddToExcel(false)}
+                    className={`py-1.5 rounded-[8px] transition cursor-pointer ${
+                      !editAddToExcel
+                        ? 'bg-[#636366] text-white shadow'
+                        : 'text-[#aeaeb2] hover:text-white'
+                    }`}
+                  >
+                    Carta / Banca
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditAddToExcel(true);
+                      setTimeout(() => amountInputRef.current?.focus(), 60);
+                    }}
+                    className={`py-1.5 rounded-[8px] transition cursor-pointer ${
+                      editAddToExcel
+                        ? 'bg-[#636366] text-white shadow'
+                        : 'text-[#aeaeb2] hover:text-white'
+                    }`}
+                  >
+                    Contanti
+                  </button>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="sm:col-span-2 min-w-0">
-                    <label className="block text-xs font-medium text-slate-400 mb-1 flex items-center gap-1">
-                      <FolderOpen className="h-3.5 w-3.5 text-indigo-400" /> Cartella Google Drive
-                    </label>
+                {editAddToExcel && (
+                  <div className="rounded-[12px] bg-[#2c2c2e] overflow-hidden divide-y divide-white/[0.08] mt-2">
+                    <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                      <label className="text-[15px] text-white shrink-0">Importo</label>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditIsIncome((v) => !v)}
+                          className={`px-2 py-0.5 rounded-md text-[12px] font-semibold cursor-pointer ${
+                            editIsIncome
+                              ? 'bg-[#30d158]/20 text-[#30d158]'
+                              : 'bg-[#ff453a]/20 text-[#ff453a]'
+                          }`}
+                        >
+                          {editIsIncome ? '+ Entrata' : '- Spesa'}
+                        </button>
+                        <div className="flex items-center gap-1">
+                          <span className="text-[15px] text-[#8e8e93]">€</span>
+                          <input
+                            ref={amountInputRef}
+                            required
+                            inputMode="decimal"
+                            placeholder="0,00"
+                            value={editAmount}
+                            onChange={(e) => setEditAmount(e.target.value)}
+                            className="w-24 bg-transparent text-right text-[16px] font-semibold text-white placeholder-[#636366] focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                      <label className="text-[15px] text-white shrink-0">Esercente</label>
+                      <input
+                        required
+                        value={editMerchant}
+                        onChange={(e) => setEditMerchant(e.target.value)}
+                        className="min-w-0 flex-1 bg-transparent text-right text-[15px] text-[#aeaeb2] focus:text-white focus:outline-none"
+                      />
+                    </div>
+
+                    {!editIsIncome && (
+                      <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                        <label className="text-[15px] text-white shrink-0">Categoria</label>
+                        <select
+                          value={editCategory}
+                          onChange={(e) => setEditCategory(e.target.value)}
+                          className="min-w-0 max-w-[200px] bg-transparent text-right text-[15px] text-[#0a84ff] focus:outline-none cursor-pointer"
+                        >
+                          {categoriesList.map((c) => (
+                            <option key={c} value={c} className="bg-[#2c2c2e] text-white">
+                              {c}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <p className="px-1 text-[12px] text-[#8e8e93] leading-snug">
+                  {editAddToExcel
+                    ? 'Aggiunge il movimento alle spese mensili su Excel senza toccare il saldo bancario.'
+                    : 'Archivia solo il PDF su Drive. I pagamenti elettronici arrivano già dal conto.'}
+                </p>
+              </div>
+
+              {/* Sezione Archiviazione (Lista Raggruppata iOS: Cartella + Data) */}
+              <div className="space-y-2">
+                <div className="px-1 text-[12px] font-medium uppercase tracking-wider text-[#8e8e93]">
+                  Archiviazione
+                </div>
+                <div className="rounded-[12px] bg-[#2c2c2e] overflow-hidden divide-y divide-white/[0.08]">
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                    <span className="text-[15px] text-white shrink-0">Cartella</span>
                     <select
                       value={editFolder}
                       onChange={(e) => setEditFolder(e.target.value)}
-                      className="w-full rounded-xl border border-white/12 bg-slate-950 px-3 py-2.5 text-xs sm:text-sm text-white focus:border-indigo-500 focus:outline-none"
+                      className="min-w-0 max-w-[215px] bg-transparent text-right text-[15px] text-[#0a84ff] focus:outline-none truncate cursor-pointer"
                     >
                       {!foldersList.includes(editFolder) && editFolder && (
-                        <option value={editFolder}>{editFolder}</option>
+                        <option value={editFolder} className="bg-[#2c2c2e] text-white">
+                          {formatFolderLabel(editFolder)}
+                        </option>
                       )}
                       {foldersList.map((f) => (
-                        <option key={f} value={f}>
-                          {f}
+                        <option key={f} value={f} className="bg-[#2c2c2e] text-white">
+                          {formatFolderLabel(f)}
                         </option>
                       ))}
                     </select>
                   </div>
 
-                  <div className="min-w-0">
-                    <label className="block text-xs font-medium text-slate-400 mb-1">Data Documento</label>
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                    <span className="text-[15px] text-white shrink-0">Data</span>
                     <input
                       type="date"
                       required
                       value={editDate}
                       onChange={(e) => setEditDate(e.target.value)}
-                      className="w-full min-w-0 max-w-full rounded-xl border border-white/12 bg-slate-950 px-3 py-2.5 text-xs sm:text-sm text-white focus:border-indigo-500 focus:outline-none"
+                      className="bg-transparent text-right text-[15px] text-[#aeaeb2] focus:text-white focus:outline-none min-w-0 max-w-[165px]"
                     />
                   </div>
                 </div>
               </div>
 
-              <div className="rounded-2xl border border-white/10 bg-slate-950/70 p-4 space-y-3.5">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5">
-                    <Wallet className="h-4 w-4 text-amber-400 shrink-0" />
-                    <div>
-                      <div className="text-xs sm:text-sm font-semibold text-white">
-                        Aggiungi movimento al file Excel Finanze (Contanti / Fuori Conto)
-                      </div>
-                      <div className="text-[11px] text-slate-400">
-                        Aggiorna spese mensili e grafici lasciando intatto il saldo del conto bancario
-                      </div>
-                    </div>
-                  </div>
+              {/* Riga Espandibile "Dettagli file e lettura" (chiusa di default) */}
+              <div className="rounded-[12px] bg-[#2c2c2e] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setDetailsOpen((v) => !v)}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between text-[14px] text-[#aeaeb2] hover:text-white transition cursor-pointer"
+                >
+                  <span>Dettagli file e lettura</span>
+                  <ChevronRight
+                    className={`h-4 w-4 transition-transform ${detailsOpen ? 'rotate-90' : ''}`}
+                  />
+                </button>
 
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={editAddToExcel}
-                    onClick={() => setEditAddToExcel((v) => !v)}
-                    className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
-                      editAddToExcel ? 'bg-amber-500' : 'bg-slate-700'
-                    }`}
-                  >
-                    <span
-                      className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow transition ${
-                        editAddToExcel ? 'translate-x-5' : 'translate-x-0'
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                {editAddToExcel && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-white/[0.06]">
+                {detailsOpen && (
+                  <div className="border-t border-white/[0.08] px-3.5 py-3 space-y-3">
                     <div>
-                      <label className="block text-xs text-slate-400 mb-1">Esercente / Voce</label>
+                      <div className="text-[11px] text-[#8e8e93] mb-1">Nome file PDF</div>
                       <input
                         required
-                        value={editMerchant}
-                        onChange={(e) => setEditMerchant(e.target.value)}
-                        className="w-full rounded-xl border border-white/12 bg-slate-900 px-3 py-2 text-xs text-white"
+                        value={editFileName}
+                        onChange={(e) => setEditFileName(e.target.value)}
+                        className="w-full rounded-lg bg-[#1c1c1e] px-2.5 py-2 text-[12px] font-mono text-[#e5e5ea] focus:outline-none border border-white/10"
                       />
                     </div>
 
-                    <div>
-                      <label className="block text-xs text-slate-400 mb-1">Importo (€)</label>
-                      <div className="flex gap-1.5">
+                    {!strictLocalOnly &&
+                      analysis.sourceType !== 'digital_pdf' &&
+                      analysis.sourceType !== 'cloud_ocr' && (
                         <button
                           type="button"
-                          onClick={() => setEditIsIncome((v) => !v)}
-                          className={`rounded-xl px-2.5 py-2 text-xs font-bold border cursor-pointer ${
-                            editIsIncome
-                              ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
-                              : 'bg-rose-500/20 border-rose-500/40 text-rose-300'
-                          }`}
+                          disabled={retryingCloudOcr}
+                          onClick={handleOptionalCloudOcrRetry}
+                          className="w-full py-2 rounded-lg bg-[#1c1c1e] hover:bg-white/[0.06] text-[13px] font-medium text-[#0a84ff] inline-flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50"
                         >
-                          {editIsIncome ? '+ Entrata' : '- Spesa'}
+                          {retryingCloudOcr ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Cloud className="h-3.5 w-3.5" />
+                          )}
+                          Riprova lettura con OCR Drive
                         </button>
-                        <input
-                          required
-                          inputMode="decimal"
-                          placeholder="0.00"
-                          value={editAmount}
-                          onChange={(e) => setEditAmount(e.target.value)}
-                          className="w-full rounded-xl border border-white/12 bg-slate-900 px-3 py-2 text-xs text-white font-semibold"
-                        />
-                      </div>
-                    </div>
+                      )}
 
-                    <div>
-                      <label className="block text-xs text-slate-400 mb-1">Categoria Excel</label>
-                      <select
-                        value={editCategory}
-                        onChange={(e) => setEditCategory(e.target.value)}
-                        disabled={editIsIncome}
-                        className="w-full rounded-xl border border-white/12 bg-slate-900 px-3 py-2 text-xs text-white disabled:opacity-50"
-                      >
-                        {categoriesList.map((c) => (
-                          <option key={c} value={c}>
-                            {c}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                    {analysis.ocrPreview && (
+                      <div className="text-[11px] font-mono text-[#8e8e93] bg-[#1c1c1e] rounded-lg p-2.5 leading-relaxed break-words">
+                        {analysis.ocrPreview}
+                      </div>
+                    )}
                   </div>
                 )}
-              </div>
-
-              {analysis.ocrPreview && (
-                <details className="text-[11px] text-slate-500">
-                  <summary className="cursor-pointer hover:text-slate-300">
-                    Mostra estratto testo letto
-                  </summary>
-                  <p className="mt-1.5 rounded-xl bg-slate-950 p-2.5 font-mono text-slate-400 leading-relaxed">
-                    {analysis.ocrPreview}
-                  </p>
-                </details>
-              )}
-
-              <div className="flex items-center gap-2.5 pt-1">
-                {activeBatchExceptionId ? (
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={() => {
-                      setActiveBatchExceptionId(null);
-                      setStage('batch');
-                    }}
-                    className="rounded-2xl border border-white/12 bg-white/[0.04] hover:bg-white/[0.08] px-4 py-3 text-xs font-medium text-slate-300 transition cursor-pointer"
-                  >
-                    ← Lista Batch
-                  </button>
-                ) : pages.length > 0 ? (
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={() => setStage('crop')}
-                    className="rounded-2xl border border-white/12 bg-white/[0.04] hover:bg-white/[0.08] px-4 py-3 text-xs font-medium text-slate-300 transition cursor-pointer"
-                  >
-                    ← Ritaglio
-                  </button>
-                ) : null}
-
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="flex-1 rounded-2xl bg-gradient-to-r from-emerald-500 to-indigo-500 hover:from-emerald-400 hover:to-indigo-400 disabled:opacity-60 py-3 text-sm font-semibold text-white shadow-lg flex items-center justify-center gap-2 transition cursor-pointer"
-                >
-                  {submitting ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" /> Archiviazione su Drive...
-                    </>
-                  ) : (
-                    <>
-                      <Check className="h-4 w-4" />
-                      {activeBatchExceptionId && batchExceptions.length > 1
-                        ? `Conferma e Prossima (${batchExceptions.length - 1} rim.)`
-                        : 'Conferma e Archivia su Drive'}
-                    </>
-                  )}
-                </button>
               </div>
             </form>
           )}
         </div>
+
+        {/* Barra CTA fissa in basso per la schermata Conferma */}
+        {stage === 'confirm' && analysis && (
+          <div className="px-4 pt-2.5 pb-5 border-t border-white/[0.08] bg-[#1c1c1e] shrink-0">
+            <button
+              type="submit"
+              form="scanner-confirm-form"
+              disabled={submitting}
+              className="w-full h-[50px] rounded-[14px] bg-[#0a84ff] hover:bg-[#2191ff] disabled:opacity-60 text-[16px] font-semibold text-white inline-flex items-center justify-center gap-2 transition cursor-pointer shadow-lg"
+            >
+              {submitting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" /> Archiviazione...
+                </>
+              ) : activeBatchExceptionId && batchExceptions.length > 1 ? (
+                `Archivia e Prossima (${batchExceptions.length - 1} rim.)`
+              ) : editAddToExcel && parsedEditAmt > 0 ? (
+                `Archivia e registra € ${parsedEditAmt.toFixed(2).replace('.', ',')}`
+              ) : (
+                'Archivia su Drive'
+              )}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
