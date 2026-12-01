@@ -82,6 +82,7 @@ interface BatchProgressState {
   currentStepLabel: string;
   archivedLocal: number;
   archivedEscalated: number;
+  excelAddedCount: number;
   errors: string[];
   lastState: HubState | null;
 }
@@ -180,6 +181,11 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
     fileName: string;
     targetFolder: string;
     sourceType?: ScanSourceType;
+    excelStatus: 'added' | 'skipped_duplicate' | 'skipped_card' | 'skipped_off';
+    amount: number;
+    isIncome: boolean;
+    merchant: string;
+    excelCategory: string;
     state: HubState;
   } | null>(null);
   const [undoingAuto, setUndoingAuto] = useState(false);
@@ -288,6 +294,11 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
       setProgressLabel('Archiviazione su Google Drive...');
       setProgressPct(94);
 
+      const wantedExcel =
+        syncFinanceExcel &&
+        hybridAnalysis.shouldAddToExcel &&
+        Math.abs(hybridAnalysis.amount || 0) > 0;
+
       const res = await commitScanRemote(creds, {
         pdfBase64: b64,
         originalFileName: sourceFileName,
@@ -297,20 +308,35 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
         merchant: hybridAnalysis.merchant,
         amount: Math.abs(hybridAnalysis.amount || 0),
         isIncome: hybridAnalysis.isIncome,
-        addToExcel:
-          syncFinanceExcel &&
-          hybridAnalysis.shouldAddToExcel &&
-          Math.abs(hybridAnalysis.amount || 0) > 0,
+        addToExcel: wantedExcel,
         excelCategory: hybridAnalysis.excelCategory,
         sourceType: hybridAnalysis.sourceType,
         autoCheckDuplicate: true,
       });
+
+      const isDupSkipped =
+        wantedExcel && /gi[aà]\s+presente\s+in\s+excel/i.test(res.message || '');
+      const excelStatus: 'added' | 'skipped_duplicate' | 'skipped_card' | 'skipped_off' =
+        wantedExcel && !isDupSkipped
+          ? 'added'
+          : isDupSkipped || hybridAnalysis.duplicateFound
+          ? 'skipped_duplicate'
+          : !syncFinanceExcel
+          ? 'skipped_off'
+          : hybridAnalysis.paymentMethod === 'ELETTRONICO'
+          ? 'skipped_card'
+          : 'skipped_off';
 
       setAutoDoneInfo({
         message: res.message,
         fileName: res.fileName,
         targetFolder: hybridAnalysis.targetFolder,
         sourceType: hybridAnalysis.sourceType,
+        excelStatus,
+        amount: Math.abs(hybridAnalysis.amount || 0),
+        isIncome: hybridAnalysis.isIncome,
+        merchant: hybridAnalysis.merchant,
+        excelCategory: hybridAnalysis.excelCategory,
         state: res.state,
       });
       setStage('done');
@@ -350,6 +376,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
 
     let archivedLocal = 0;
     let archivedEscalated = 0;
+    let excelAddedCount = 0;
     const collectedExceptions: BatchExceptionItem[] = [];
     const errors: string[] = [];
     let latestState: HubState | null = null;
@@ -362,6 +389,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
       currentStepLabel: 'Avvio coda sul dispositivo...',
       archivedLocal: 0,
       archivedEscalated: 0,
+      excelAddedCount: 0,
       errors: [],
       lastState: null,
     });
@@ -392,6 +420,10 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
           setBatchState((prev) =>
             prev ? { ...prev, currentStepLabel: 'Archiviazione su Drive...' } : prev
           );
+          const wantedExcel =
+            syncFinanceExcel &&
+            res.analysis.shouldAddToExcel &&
+            Math.abs(res.analysis.amount || 0) > 0;
           const committed = await commitScanRemote(creds, {
             pdfBase64: res.pdfBase64,
             originalFileName: res.origFileName,
@@ -401,15 +433,15 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
             merchant: res.analysis.merchant,
             amount: Math.abs(res.analysis.amount || 0),
             isIncome: res.analysis.isIncome,
-            addToExcel:
-              syncFinanceExcel &&
-              res.analysis.shouldAddToExcel &&
-              Math.abs(res.analysis.amount || 0) > 0,
+            addToExcel: wantedExcel,
             excelCategory: res.analysis.excelCategory,
             sourceType: res.analysis.sourceType,
             autoCheckDuplicate: true,
           });
           latestState = committed.state;
+          if (wantedExcel && !/gi[aà]\s+presente\s+in\s+excel/i.test(committed.message || '')) {
+            excelAddedCount++;
+          }
           if (res.escalatedToDriveOcr) {
             archivedEscalated++;
           } else {
@@ -439,6 +471,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
         currentStepLabel: i + 1 < files.length ? 'File successivo...' : 'Completato',
         archivedLocal,
         archivedEscalated,
+        excelAddedCount,
         errors: [...errors],
         lastState: latestState,
       });
@@ -1367,6 +1400,17 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                     <div className="text-[11px] text-[#8e8e93]">Da confermare</div>
                   </div>
                 </div>
+                {syncFinanceExcel && (
+                  <div className="rounded-xl bg-[#1c1c1e] px-3 py-2 flex items-center justify-between text-[12px]">
+                    <span className="text-[#8e8e93] flex items-center gap-1.5">
+                      <Wallet className="h-3.5 w-3.5 text-[#ff9f0a]" />
+                      Registrati su Excel Finanze
+                    </span>
+                    <span className="font-semibold text-[#30d158]">
+                      {batchState.excelAddedCount} moviment{batchState.excelAddedCount === 1 ? 'o' : 'i'}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {!batchState.running && batchExceptions.length > 0 && (
@@ -1449,6 +1493,44 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                 </div>
                 <div className="w-full rounded-[12px] bg-[#2c2c2e] px-3.5 py-2.5 text-[12px] font-mono text-[#aeaeb2] break-all">
                   {autoDoneInfo.fileName}
+                </div>
+
+                {/* Riepilogo esplicito: cosa è successo su Drive & su Excel Finanze */}
+                <div className="w-full rounded-[12px] bg-[#2c2c2e] overflow-hidden divide-y divide-white/[0.08] text-left">
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                    <span className="text-[13px] text-[#8e8e93]">Google Drive</span>
+                    <span className="text-[13px] font-medium text-[#30d158]">
+                      Archiviato ✓
+                    </span>
+                  </div>
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                    <span className="text-[13px] text-[#8e8e93]">Excel Finanze</span>
+                    {autoDoneInfo.excelStatus === 'added' ? (
+                      <span className="text-[13px] font-semibold text-[#30d158]">
+                        {autoDoneInfo.isIncome ? '+' : '-'}€ {autoDoneInfo.amount.toFixed(2).replace('.', ',')} aggiunto ✓
+                      </span>
+                    ) : autoDoneInfo.excelStatus === 'skipped_duplicate' ? (
+                      <span className="text-[12px] font-medium text-[#64d2ff]">
+                        Già sul conto (solo PDF)
+                      </span>
+                    ) : autoDoneInfo.excelStatus === 'skipped_card' ? (
+                      <span className="text-[12px] font-medium text-[#aeaeb2]">
+                        Carta/POS (solo PDF)
+                      </span>
+                    ) : (
+                      <span className="text-[12px] font-medium text-[#8e8e93]">
+                        Non modificato (solo PDF)
+                      </span>
+                    )}
+                  </div>
+                  {autoDoneInfo.excelStatus === 'added' && (
+                    <div className="px-3.5 py-2 text-[12px] text-[#aeaeb2] flex items-center justify-between gap-2">
+                      <span className="truncate">{autoDoneInfo.merchant}</span>
+                      <span className="text-[#ff9f0a] shrink-0">
+                        {autoDoneInfo.isIncome ? 'Entrate' : autoDoneInfo.excelCategory}
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
 
