@@ -16,6 +16,7 @@ import {
   Copy,
   Download,
   FileSpreadsheet,
+  Home,
   ImageUp,
   KeyRound,
   Laptop,
@@ -26,6 +27,8 @@ import {
   QrCode,
   RefreshCw,
   RotateCcw,
+  ScanLine,
+  Settings,
   ShieldCheck,
   Smartphone,
   Sparkles,
@@ -49,6 +52,7 @@ import {
 import type { AgentItem, AgentRun, HubCredentials, HubState } from './types';
 import ScannerModal from './components/ScannerModal';
 
+type NavSection = 'today' | 'scanner' | 'activity' | 'system';
 type FilterTab = 'all' | 'cloud' | 'mac' | 'active';
 
 function formatItalianDateTime(iso: string | null | undefined): string {
@@ -119,14 +123,16 @@ export default function App() {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'warn' | 'err' } | null>(null);
 
+  // Navigation (Google Health: Oggi · Scanner · Attività · Sistema)
+  const [activeNav, setActiveNav] = useState<NavSection>('today');
   const [filterTab, setFilterTab] = useState<FilterTab>('all');
+  const [activityAgentFilter, setActivityAgentFilter] = useState<string>('all');
   const [expandedAgents, setExpandedAgents] = useState<Record<string, boolean>>({});
   const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
   const [busyAction, setBusyAction] = useState<Record<string, string>>({});
   const [confirmUndoAgentId, setConfirmUndoAgentId] = useState<string | null>(null);
 
   // Modals
-  const [showScannerModal, setShowScannerModal] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copiedLink, setCopiedLink] = useState(false);
@@ -155,14 +161,13 @@ export default function App() {
   const showToast = useCallback((text: string, kind: 'ok' | 'warn' | 'err' = 'ok') => {
     setToast({ text, kind });
     setTimeout(() => {
-      setToast(prev => (prev?.text === text ? null : prev));
-    }, 4500);
+      setToast((prev) => (prev?.text === text ? null : prev));
+    }, 4200);
   }, []);
 
-  // Fallback IndexedDB per mantenere l'accesso permanente anche su PWA iOS/Safari
   useEffect(() => {
     if (creds) return;
-    loadPersistentCredentialsFallback().then(recovered => {
+    loadPersistentCredentialsFallback().then((recovered) => {
       if (recovered) setCreds(recovered);
     });
   }, [creds]);
@@ -173,7 +178,7 @@ export default function App() {
       scanFrameRef.current = null;
     }
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach(t => t.stop());
+      streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
     setCameraActive(false);
@@ -321,7 +326,7 @@ export default function App() {
   const hasActiveOrQueuedJobs = useMemo(() => {
     if (!hubState) return false;
     if ((hubState.macQueue?.length ?? 0) > 0) return true;
-    return hubState.agents.some(a => a.status === 'running');
+    return hubState.agents.some((a) => a.status === 'running');
   }, [hubState]);
 
   useEffect(() => {
@@ -349,7 +354,7 @@ export default function App() {
     QRCode.toDataURL(magicPairingUrl, {
       width: 320,
       margin: 2,
-      color: { dark: '#0f172a', light: '#ffffff' },
+      color: { dark: '#111318', light: '#ffffff' },
     })
       .then(setQrDataUrl)
       .catch(() => setQrDataUrl(''));
@@ -371,13 +376,13 @@ export default function App() {
     if (hubState) {
       setHubState({
         ...hubState,
-        agents: hubState.agents.map(a =>
+        agents: hubState.agents.map((a) =>
           a.id === agent.id ? { ...a, enabled: nextEnabled, status: nextEnabled ? 'healthy' : 'paused' } : a
         ),
       });
     }
 
-    setBusyAction(prev => ({ ...prev, [agent.id]: 'toggle' }));
+    setBusyAction((prev) => ({ ...prev, [agent.id]: 'toggle' }));
     try {
       const res = await toggleAgentRemote(creds, agent.id, nextEnabled);
       setHubState(res.state);
@@ -386,7 +391,7 @@ export default function App() {
       if (prevState) setHubState(prevState);
       showToast(`Errore toggle: ${err instanceof Error ? err.message : String(err)}`, 'err');
     } finally {
-      setBusyAction(prev => {
+      setBusyAction((prev) => {
         const copy = { ...prev };
         delete copy[agent.id];
         return copy;
@@ -396,7 +401,7 @@ export default function App() {
 
   const handleRunNow = async (agent: AgentItem) => {
     if (!creds || busyAction[agent.id]) return;
-    setBusyAction(prev => ({ ...prev, [agent.id]: 'run' }));
+    setBusyAction((prev) => ({ ...prev, [agent.id]: 'run' }));
     try {
       const res = await runAgentNowRemote(creds, agent.id);
       setHubState(res.state);
@@ -404,7 +409,7 @@ export default function App() {
     } catch (err) {
       showToast(`Errore avvio: ${err instanceof Error ? err.message : String(err)}`, 'err');
     } finally {
-      setBusyAction(prev => {
+      setBusyAction((prev) => {
         const copy = { ...prev };
         delete copy[agent.id];
         return copy;
@@ -415,16 +420,16 @@ export default function App() {
   const handleConfirmUndo = async (agent: AgentItem) => {
     if (!creds || busyAction[agent.id]) return;
     setConfirmUndoAgentId(null);
-    setBusyAction(prev => ({ ...prev, [agent.id]: 'undo' }));
+    setBusyAction((prev) => ({ ...prev, [agent.id]: 'undo' }));
     try {
       const res = await undoLastOperationRemote(creds, agent.id);
       setHubState(res.state);
-      setExpandedAgents(prev => ({ ...prev, [agent.id]: true }));
+      setExpandedAgents((prev) => ({ ...prev, [agent.id]: true }));
       showToast(res.message, res.queued ? 'warn' : 'ok');
     } catch (err) {
       showToast(`Annullamento non eseguito: ${err instanceof Error ? err.message : String(err)}`, 'err');
     } finally {
-      setBusyAction(prev => {
+      setBusyAction((prev) => {
         const copy = { ...prev };
         delete copy[agent.id];
         return copy;
@@ -435,7 +440,7 @@ export default function App() {
   const handleAddAgent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!creds || !newAgentId.trim() || !newAgentName.trim()) return;
-    setBusyAction(prev => ({ ...prev, _new: 'add' }));
+    setBusyAction((prev) => ({ ...prev, _new: 'add' }));
     try {
       const res = await registerNewAgentRemote(creds, {
         id: newAgentId.trim(),
@@ -453,11 +458,11 @@ export default function App() {
       setNewAgentId('');
       setNewAgentName('');
       setNewAgentSub('');
-      showToast('Nuovo agente registrato nella dashboard!', 'ok');
+      showToast('Nuovo agente registrato!', 'ok');
     } catch (err) {
       showToast(`Errore registrazione: ${err instanceof Error ? err.message : String(err)}`, 'err');
     } finally {
-      setBusyAction(prev => {
+      setBusyAction((prev) => {
         const copy = { ...prev };
         delete copy._new;
         return copy;
@@ -467,34 +472,62 @@ export default function App() {
 
   const toggleExpandAgent = (agent: AgentItem) => {
     const willOpen = !expandedAgents[agent.id];
-    setExpandedAgents(prev => ({ ...prev, [agent.id]: willOpen }));
+    setExpandedAgents((prev) => ({ ...prev, [agent.id]: willOpen }));
     if (willOpen && agent.runs?.[0]) {
-      setExpandedRuns(prev => ({ ...prev, [agent.runs[0].id]: true }));
+      setExpandedRuns((prev) => ({ ...prev, [agent.runs[0].id]: true }));
     }
   };
 
   const toggleExpandRun = (runId: string) => {
-    setExpandedRuns(prev => ({ ...prev, [runId]: !prev[runId] }));
+    setExpandedRuns((prev) => ({ ...prev, [runId]: !prev[runId] }));
   };
 
-  // === HOME DI ACCESSO CON SCANSIONE / UPLOAD QR CODE ===
+  const agents = hubState?.agents || [];
+  const macOnline = isMacOnline(hubState?.macHeartbeatAt || null);
+  const pendingMacQueue = hubState?.macQueue || [];
+
+  const filteredAgents = agents.filter((a) => {
+    if (filterTab === 'cloud') return a.runsWhenMacOff;
+    if (filterTab === 'mac') return !a.runsWhenMacOff;
+    if (filterTab === 'active') return a.enabled;
+    return true;
+  });
+
+  const activeCount = agents.filter((a) => a.enabled).length;
+  const cloudCount = agents.filter((a) => a.runsWhenMacOff).length;
+  const totalRunsRecorded = agents.reduce((acc, a) => acc + (a.runs?.length || 0), 0);
+
+  // Diario cronologico unificato per la scheda "Attività"
+  const timelineRuns = useMemo(() => {
+    const items: { agent: AgentItem; run: AgentRun }[] = [];
+    for (const ag of agents) {
+      if (activityAgentFilter !== 'all' && ag.id !== activityAgentFilter) continue;
+      for (const r of ag.runs || []) {
+        items.push({ agent: ag, run: r });
+      }
+    }
+    items.sort((a, b) => new Date(b.run.timestamp).getTime() - new Date(a.run.timestamp).getTime());
+    return items;
+  }, [agents, activityAgentFilter]);
+
+  // === SCHERMATA ACCESSO QR (GOOGLE HEALTH MATERIAL 3) ===
   if (!creds) {
     return (
       <div
-        className="min-h-dvh flex items-center justify-center px-4 py-10"
-        onDragOver={e => {
+        className="min-h-dvh bg-[#111318] flex items-center justify-center px-4 py-10"
+        onDragOver={(e) => {
           e.preventDefault();
           setDragOverQr(true);
         }}
         onDragLeave={() => setDragOverQr(false)}
-        onDrop={e => {
+        onDrop={(e) => {
           e.preventDefault();
           setDragOverQr(false);
           const droppedFile = e.dataTransfer.files?.[0];
           if (droppedFile) void handleQrImagePicked(droppedFile);
         }}
-        onPaste={e => {
-          const item = Array.from(e.clipboardData.items).find(i => i.type.startsWith('image/'));
+        onPaste={(e) => {
+          const item = Array.from(e.clipboardData.items).find((i) => i.type.startsWith('image/'));
           if (item) {
             const f = item.getAsFile();
             if (f) void handleQrImagePicked(f);
@@ -509,64 +542,52 @@ export default function App() {
         }}
       >
         <div
-          className={`w-full max-w-md rounded-3xl border backdrop-blur-xl p-7 shadow-2xl transition ${
-            dragOverQr
-              ? 'border-indigo-400 bg-indigo-950/50 scale-[1.01]'
-              : 'border-white/10 bg-slate-900/85'
+          className={`w-full max-w-md rounded-[28px] p-7 shadow-2xl transition ${
+            dragOverQr ? 'bg-[#005144]/40 ring-2 ring-[#6dd5be]' : 'bg-[#1d2129]'
           }`}
         >
           <div className="flex items-center gap-3.5 mb-5">
-            <div className="h-12 w-12 rounded-2xl bg-gradient-to-br from-indigo-500 to-emerald-500 flex items-center justify-center shadow-lg shadow-indigo-500/25 shrink-0">
-              <Bot className="h-6 w-6 text-white" />
+            <div className="h-12 w-12 rounded-2xl bg-[#005144] flex items-center justify-center shrink-0">
+              <Bot className="h-6 w-6 text-[#8bf5df]" />
             </div>
             <div>
-              <h1 className="text-xl font-semibold tracking-tight text-white">AI Mission Control</h1>
-              <p className="text-xs text-slate-400">Accesso rapido con QR Code · Ricorda dispositivo</p>
+              <h1 className="text-xl font-semibold tracking-tight text-[#e3e6ec]">AI Mission Control</h1>
+              <p className="text-xs text-[#9aa0a6]">Accesso rapido con QR Code · Ricorda dispositivo</p>
             </div>
           </div>
 
-          <p className="text-xs sm:text-sm text-slate-300 leading-relaxed mb-5">
-            Accedi una sola volta con il tuo <strong>QR Code personale</strong>: il dispositivo resterà collegato in automatico senza dover più reinserire URL o chiave.
+          <p className="text-sm text-[#c4c7c5] leading-relaxed mb-6">
+            Accedi una sola volta con il tuo <strong className="text-white">QR Code personale</strong>: il dispositivo resterà collegato in automatico.
           </p>
 
-          {/* Riquadro Fotocamera QR attiva */}
           {cameraActive ? (
-            <div className="mb-5 rounded-2xl overflow-hidden border border-indigo-500/40 bg-black relative">
-              <video
-                ref={videoRef}
-                playsInline
-                muted
-                className="w-full h-60 object-cover"
-              />
-              <div className="absolute inset-0 pointer-events-none border-[3px] border-emerald-400/60 m-8 rounded-2xl" />
-              <div className="p-3 bg-slate-950/90 flex items-center justify-between">
-                <span className="text-xs text-emerald-300 flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-emerald-400 animate-ping" />
-                  Inquadra il QR Code di accesso...
+            <div className="mb-5 rounded-[22px] overflow-hidden bg-black relative">
+              <video ref={videoRef} playsInline muted className="w-full h-60 object-cover" />
+              <div className="absolute inset-0 pointer-events-none border-[3px] border-[#6dd5be]/70 m-8 rounded-2xl" />
+              <div className="p-3.5 bg-[#171a21] flex items-center justify-between">
+                <span className="text-xs text-[#8bf5df] flex items-center gap-2">
+                  <span className="h-2 w-2 rounded-full bg-[#6dd5be] animate-ping" />
+                  Inquadra il QR Code...
                 </span>
                 <button
                   type="button"
                   onClick={stopCameraScanner}
-                  className="rounded-lg bg-white/10 hover:bg-white/20 px-2.5 py-1 text-xs text-white cursor-pointer"
+                  className="rounded-full bg-[#262b35] hover:bg-[#303642] px-3 py-1 text-xs text-white cursor-pointer"
                 >
-                  Chiudi fotocamera
+                  Chiudi
                 </button>
               </div>
             </div>
           ) : (
-            <div className="space-y-2.5 mb-5">
+            <div className="space-y-3 mb-5">
               <button
                 type="button"
                 disabled={loginTesting}
                 onClick={startCameraScanner}
-                className="w-full rounded-2xl bg-gradient-to-r from-indigo-500 to-indigo-600 hover:from-indigo-400 hover:to-indigo-500 disabled:opacity-60 py-3.5 px-4 text-sm font-semibold text-white shadow-lg shadow-indigo-500/25 flex items-center justify-center gap-2.5 transition cursor-pointer"
+                className="w-full rounded-full bg-[#6dd5be] hover:bg-[#82e2cc] disabled:opacity-60 py-3.5 px-5 text-sm font-semibold text-[#00382e] flex items-center justify-center gap-2.5 transition cursor-pointer"
               >
-                {loginTesting ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Camera className="h-4 w-4" />
-                )}
-                Scansiona QR Code con Fotocamera
+                {loginTesting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Camera className="h-4 w-4" />}
+                Scansiona QR Code
               </button>
 
               <input
@@ -574,7 +595,7 @@ export default function App() {
                 type="file"
                 accept="image/*"
                 className="hidden"
-                onChange={e => {
+                onChange={(e) => {
                   const f = e.target.files?.[0];
                   void handleQrImagePicked(f);
                   e.target.value = '';
@@ -585,67 +606,64 @@ export default function App() {
                 type="button"
                 disabled={loginTesting}
                 onClick={() => qrFileInputRef.current?.click()}
-                className="w-full rounded-2xl border border-white/12 bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-60 py-3 px-4 text-xs sm:text-sm font-medium text-slate-200 flex items-center justify-center gap-2 transition cursor-pointer"
+                className="w-full rounded-full bg-[#262b35] hover:bg-[#303642] disabled:opacity-60 py-3 px-4 text-sm font-medium text-[#e3e6ec] flex items-center justify-center gap-2 transition cursor-pointer"
               >
-                <ImageUp className="h-4 w-4 text-emerald-400" />
+                <ImageUp className="h-4 w-4 text-[#6dd5be]" />
                 Carica o trascina Immagine QR
               </button>
             </div>
           )}
 
           {syncError && (
-            <div className="mb-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300">
+            <div className="mb-4 rounded-2xl bg-[#ffb4ab]/15 px-4 py-3 text-xs text-[#ffb4ab]">
               {syncError}
             </div>
           )}
 
-          {/* Sezione secondaria a scomparsa per inserimento manuale */}
           <div className="border-t border-white/[0.08] pt-4">
             <button
               type="button"
-              onClick={() => setShowManualForm(v => !v)}
-              className="w-full flex items-center justify-between text-xs text-slate-400 hover:text-slate-200 transition cursor-pointer"
+              onClick={() => setShowManualForm((v) => !v)}
+              className="w-full flex items-center justify-between text-xs text-[#9aa0a6] hover:text-white transition cursor-pointer"
             >
-              <span>Oppure inserisci manualmente URL e Chiave</span>
+              <span>Inserisci manualmente URL e Chiave</span>
               {showManualForm ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
             </button>
 
             {showManualForm && (
               <form onSubmit={handleLoginSubmit} className="space-y-3.5 mt-4">
                 <div>
-                  <label className="block text-xs font-medium text-slate-400 mb-1">URL Hub Cloud</label>
+                  <label className="block text-xs text-[#9aa0a6] mb-1">URL Hub Cloud</label>
                   <input
                     type="url"
                     required
                     placeholder="https://script.google.com/macros/s/.../exec"
                     value={inputUrl}
-                    onChange={e => setInputUrl(e.target.value)}
-                    className="w-full rounded-xl border border-white/10 bg-slate-950/80 px-3.5 py-2.5 text-sm text-white placeholder-slate-600 focus:border-indigo-500 focus:outline-none"
+                    onChange={(e) => setInputUrl(e.target.value)}
+                    className="w-full rounded-2xl bg-[#262b35] px-4 py-3 text-sm text-white placeholder-[#747775] focus:outline-none focus:ring-2 focus:ring-[#6dd5be]"
                   />
                 </div>
-
                 <div>
-                  <label className="block text-xs font-medium text-slate-400 mb-1">Chiave Segreta Master</label>
+                  <label className="block text-xs text-[#9aa0a6] mb-1">Chiave Segreta Master</label>
                   <div className="relative">
-                    <KeyRound className="h-4 w-4 text-slate-500 absolute left-3.5 top-3" />
+                    <KeyRound className="h-4 w-4 text-[#9aa0a6] absolute left-3.5 top-3.5" />
                     <input
                       type="password"
                       required
                       placeholder="••••••••••••••••••••••••••••••••"
                       value={inputKey}
-                      onChange={e => setInputKey(e.target.value)}
-                      className="w-full rounded-xl border border-white/10 bg-slate-950/80 pl-10 pr-3.5 py-2.5 text-sm text-white placeholder-slate-600 focus:border-indigo-500 focus:outline-none"
+                      onChange={(e) => setInputKey(e.target.value)}
+                      className="w-full rounded-2xl bg-[#262b35] pl-10 pr-4 py-3 text-sm text-white placeholder-[#747775] focus:outline-none focus:ring-2 focus:ring-[#6dd5be]"
                     />
                   </div>
                 </div>
-
                 <button
                   type="submit"
                   disabled={loginTesting}
-                  className="w-full rounded-xl bg-white/10 hover:bg-white/15 disabled:opacity-60 text-white font-medium py-2.5 text-xs sm:text-sm transition flex items-center justify-center gap-2 cursor-pointer"
+                  className="w-full rounded-full bg-[#005144] hover:bg-[#006152] disabled:opacity-60 text-[#8bf5df] font-semibold py-3 text-sm transition flex items-center justify-center gap-2 cursor-pointer"
                 >
                   {loginTesting ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
-                  Sblocca con Chiave Manuale
+                  Sblocca con Chiave
                 </button>
               </form>
             )}
@@ -655,540 +673,833 @@ export default function App() {
     );
   }
 
-  const agents = hubState?.agents || [];
-  const macOnline = isMacOnline(hubState?.macHeartbeatAt || null);
-  const pendingMacQueue = hubState?.macQueue || [];
+  // Activity Ring calculation (Google Health signature visual)
+  const ringRadius = 38;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const activeRatio = agents.length > 0 ? activeCount / agents.length : 1;
+  const ringOffset = ringCircumference * (1 - activeRatio);
 
-  const filteredAgents = agents.filter(a => {
-    if (filterTab === 'cloud') return a.runsWhenMacOff;
-    if (filterTab === 'mac') return !a.runsWhenMacOff;
-    if (filterTab === 'active') return a.enabled;
-    return true;
-  });
+  const navItems: { id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+    { id: 'today', label: 'Oggi', icon: Home },
+    { id: 'scanner', label: 'Scanner', icon: ScanLine },
+    { id: 'activity', label: 'Attività', icon: Clock },
+    { id: 'system', label: 'Sistema', icon: Settings },
+  ];
 
-  const activeCount = agents.filter(a => a.enabled).length;
-  const cloudCount = agents.filter(a => a.runsWhenMacOff).length;
-  const totalRunsRecorded = agents.reduce((acc, a) => acc + (a.runs?.length || 0), 0);
+  const pageHeading =
+    activeNav === 'today'
+      ? 'Oggi'
+      : activeNav === 'scanner'
+      ? 'Scanner'
+      : activeNav === 'activity'
+      ? 'Attività'
+      : 'Sistema';
 
   return (
-    <div className="min-h-dvh pb-16">
-      {/* Toast Flottante */}
-      {toast && (
-        <div className="fixed bottom-5 right-4 left-4 sm:left-auto sm:w-96 z-50 pointer-events-none">
-          <div
-            className={`pointer-events-auto rounded-2xl border px-4 py-3 shadow-2xl backdrop-blur-xl text-sm flex items-center gap-2.5 ${
-              toast.kind === 'err'
-                ? 'bg-rose-950/90 border-rose-500/40 text-rose-200'
-                : toast.kind === 'warn'
-                ? 'bg-amber-950/90 border-amber-500/40 text-amber-200'
-                : 'bg-emerald-950/90 border-emerald-500/40 text-emerald-200'
-            }`}
+    <div className="min-h-dvh bg-[#111318] text-[#e3e6ec] flex flex-col md:flex-row">
+      {/* ==================== DESKTOP / MAC LEFT NAVIGATION RAIL ==================== */}
+      <aside className="hidden md:flex md:flex-col md:w-20 lg:w-64 shrink-0 bg-[#171a21] border-r border-white/[0.06] sticky top-0 h-dvh py-5 px-3 lg:px-4 justify-between">
+        <div className="space-y-6">
+          {/* Brand */}
+          <div className="flex items-center gap-3 px-1.5">
+            <div className="h-10 w-10 rounded-2xl bg-[#005144] flex items-center justify-center shrink-0">
+              <Bot className="h-5 w-5 text-[#8bf5df]" />
+            </div>
+            <div className="hidden lg:block min-w-0">
+              <div className="text-[15px] font-semibold text-[#e3e6ec] truncate">Mission Control</div>
+              <div className="text-[11px] text-[#6dd5be] flex items-center gap-1">
+                <Cloud className="h-3 w-3" /> Cloud 24/7
+              </div>
+            </div>
+          </div>
+
+          {/* Extended FAB Material 3 */}
+          <button
+            type="button"
+            onClick={() => setActiveNav('scanner')}
+            className="w-full h-14 rounded-[18px] bg-[#005144] hover:bg-[#006152] text-[#8bf5df] flex items-center justify-center lg:justify-start lg:px-4 gap-3 font-semibold text-sm transition cursor-pointer shadow-lg shadow-black/20"
+            title="Nuova Scansione / PDF"
           >
-            {toast.kind === 'err' ? (
-              <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
-            ) : (
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
-            )}
-            <span className="leading-snug">{toast.text}</span>
-          </div>
+            <Camera className="h-5 w-5 shrink-0" />
+            <span className="hidden lg:inline">Scansiona / PDF</span>
+          </button>
+
+          {/* Nav Links */}
+          <nav className="space-y-1.5">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeNav === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveNav(item.id)}
+                  className={`w-full h-12 rounded-full flex items-center justify-center lg:justify-start lg:px-4 gap-3.5 text-sm font-medium transition cursor-pointer ${
+                    isActive
+                      ? 'bg-[#005144] text-[#8bf5df]'
+                      : 'text-[#9aa0a6] hover:bg-white/[0.05] hover:text-[#e3e6ec]'
+                  }`}
+                >
+                  <Icon className="h-5 w-5 shrink-0" />
+                  <span className="hidden lg:inline">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
         </div>
-      )}
 
-      {/* Navbar Superiore */}
-      <header className="sticky top-0 z-30 border-b border-white/[0.07] bg-[#090b10]/80 backdrop-blur-xl">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="h-10 w-10 rounded-2xl bg-gradient-to-br from-indigo-500 via-indigo-600 to-emerald-500 flex items-center justify-center shadow-lg shadow-indigo-500/20 shrink-0">
-              <Bot className="h-5 w-5 text-white" />
+        {/* Bottom Status on Mac Sidebar */}
+        <div className="space-y-2">
+          <div className="rounded-2xl bg-[#1d2129] p-3 flex items-center justify-center lg:justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className={`h-2.5 w-2.5 rounded-full shrink-0 ${
+                  macOnline ? 'bg-[#6dd5be]' : 'bg-[#747775]'
+                }`}
+              />
+              <span className="hidden lg:inline text-xs text-[#c4c7c5] truncate">
+                {macOnline ? 'Mac Online' : 'Mac Spento'}
+              </span>
             </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h1 className="text-base sm:text-lg font-semibold tracking-tight text-white truncate">
-                  AI Mission Control
-                </h1>
-                <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-emerald-500/10 border border-emerald-500/25 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
-                  <Cloud className="h-3 w-3" /> Cloud 24/7
-                </span>
-              </div>
-              <div className="flex items-center gap-2 text-xs text-slate-400">
-                <span className="inline-flex items-center gap-1">
-                  <span className={`h-1.5 w-1.5 rounded-full ${macOnline ? 'bg-emerald-400' : 'bg-slate-500'}`} />
-                  {macOnline ? 'Mac Online' : 'Mac Spento · Cloud Attivo'}
-                </span>
-                {hubState?.updatedAt && (
-                  <span className="hidden md:inline text-slate-500">
-                    · Sync {formatItalianDateTime(hubState.updatedAt)}
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
+              type="button"
               onClick={() => refreshState(creds, false)}
               disabled={loading}
               title="Aggiorna stato"
-              className="rounded-xl border border-white/10 bg-white/[0.04] hover:bg-white/[0.08] p-2.5 text-slate-300 transition cursor-pointer"
+              className="hidden lg:flex h-7 w-7 rounded-full hover:bg-white/10 items-center justify-center text-[#9aa0a6] hover:text-white cursor-pointer"
             >
-              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin text-indigo-400' : ''}`} />
-            </button>
-
-            <button
-              onClick={() => setShowScannerModal(true)}
-              title="Scansiona Scontrino, Documento o Carica PDF"
-              className="rounded-xl bg-gradient-to-r from-emerald-500 to-indigo-500 hover:from-emerald-400 hover:to-indigo-400 px-3 py-2 text-xs font-semibold text-white flex items-center gap-1.5 shadow-lg shadow-emerald-500/20 transition cursor-pointer"
-            >
-              <Camera className="h-4 w-4" />
-              <span>Scanner / PDF</span>
-            </button>
-
-            <button
-              onClick={() => setShowQrModal(true)}
-              title="Mostra o scarica il tuo QR Code di accesso"
-              className="rounded-xl border border-white/10 bg-white/[0.04] hover:bg-white/[0.08] px-3 py-2 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition cursor-pointer"
-            >
-              <QrCode className="h-4 w-4 text-indigo-400" />
-              <span className="hidden sm:inline">QR Accesso</span>
-            </button>
-
-            <button
-              onClick={() => setShowAddModal(true)}
-              className="rounded-xl bg-indigo-500 hover:bg-indigo-400 px-3 py-2 text-xs font-medium text-white flex items-center gap-1.5 shadow-lg shadow-indigo-500/20 transition cursor-pointer"
-            >
-              <Plus className="h-4 w-4" />
-              <span className="hidden sm:inline">Nuovo Agente</span>
-            </button>
-
-            <button
-              onClick={() => {
-                if (window.confirm('Vuoi scollegare questo dispositivo da AI Mission Control?')) {
-                  clearStoredCredentials();
-                  setCreds(null);
-                }
-              }}
-              title="Disconnetti dispositivo"
-              className="rounded-xl border border-white/10 bg-white/[0.03] hover:bg-rose-500/15 hover:border-rose-500/30 p-2.5 text-slate-400 hover:text-rose-300 transition cursor-pointer"
-            >
-              <LogOut className="h-4 w-4" />
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin text-[#6dd5be]' : ''}`} />
             </button>
           </div>
         </div>
-      </header>
+      </aside>
 
-      <main className="max-w-5xl mx-auto px-4 sm:px-6 pt-6 space-y-6">
-        {/* KPI Riepilogativi */}
-        <section className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div className="rounded-2xl border border-white/[0.08] bg-slate-900/60 p-4">
-            <div className="text-xs text-slate-400 flex items-center justify-between">
-              <span>Agenti Attivi</span>
-              <Activity className="h-3.5 w-3.5 text-emerald-400" />
-            </div>
-            <div className="mt-1.5 text-2xl font-semibold text-white">
-              {activeCount} <span className="text-sm font-normal text-slate-500">/ {agents.length}</span>
-            </div>
+      {/* ==================== MAIN CONTENT AREA ==================== */}
+      <div className="flex-1 min-w-0 flex flex-col pb-24 md:pb-10">
+        {/* Top App Bar (Google Health clean header) */}
+        <header className="sticky top-0 z-30 bg-[#111318]/90 backdrop-blur-md px-5 sm:px-8 py-4 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <h1 className="text-[26px] sm:text-[28px] font-semibold tracking-tight text-[#e3e6ec] truncate">
+              {pageHeading}
+            </h1>
+            {hubState?.updatedAt && (
+              <span className="hidden sm:inline-flex items-center rounded-full bg-[#1d2129] px-3 py-1 text-xs text-[#9aa0a6]">
+                Sync {formatItalianDateTime(hubState.updatedAt)}
+              </span>
+            )}
           </div>
 
-          <div className="rounded-2xl border border-white/[0.08] bg-slate-900/60 p-4">
-            <div className="text-xs text-slate-400 flex items-center justify-between">
-              <span>Autonomi a Mac Spento</span>
-              <Cloud className="h-3.5 w-3.5 text-indigo-400" />
-            </div>
-            <div className="mt-1.5 text-2xl font-semibold text-white">
-              {cloudCount} <span className="text-xs font-normal text-indigo-300">Cloud 24/7</span>
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-white/[0.08] bg-slate-900/60 p-4">
-            <div className="text-xs text-slate-400 flex items-center justify-between">
-              <span>Sessioni Registrate</span>
-              <Sparkles className="h-3.5 w-3.5 text-amber-400" />
-            </div>
-            <div className="mt-1.5 text-2xl font-semibold text-white">{totalRunsRecorded}</div>
-          </div>
-
-          <div className="rounded-2xl border border-white/[0.08] bg-slate-900/60 p-4">
-            <div className="text-xs text-slate-400 flex items-center justify-between">
-              <span>Ponte Mac</span>
-              <Laptop className="h-3.5 w-3.5 text-sky-400" />
-            </div>
-            <div className="mt-1.5 text-sm font-medium text-white pt-1">
-              {pendingMacQueue.length > 0 ? (
-                <span className="text-amber-300">{pendingMacQueue.length} comando in coda</span>
-              ) : macOnline ? (
-                <span className="text-emerald-300">Connesso e pronto</span>
-              ) : (
-                <span className="text-slate-400">Standby (Mac spento)</span>
-              )}
-            </div>
-          </div>
-        </section>
-
-        {/* Barra Filtri */}
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="inline-flex rounded-xl border border-white/[0.08] bg-slate-900/70 p-1">
-            {(
-              [
-                ['all', `Tutti (${agents.length})`],
-                ['cloud', `Cloud 24/7 (${cloudCount})`],
-                ['mac', `Mac (${agents.length - cloudCount})`],
-                ['active', `Attivi (${activeCount})`],
-              ] as [FilterTab, string][]
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                onClick={() => setFilterTab(key)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
-                  filterTab === key ? 'bg-indigo-500 text-white shadow' : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          {syncError && (
-            <span className="text-xs text-rose-400 flex items-center gap-1">
-              <AlertTriangle className="h-3.5 w-3.5" /> {syncError}
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="md:hidden inline-flex items-center gap-1.5 rounded-full bg-[#1d2129] px-3 py-1.5 text-xs text-[#c4c7c5]">
+              <span className={`h-2 w-2 rounded-full ${macOnline ? 'bg-[#6dd5be]' : 'bg-[#747775]'}`} />
+              {macOnline ? 'Mac' : 'Cloud'}
             </span>
+            <button
+              type="button"
+              onClick={() => refreshState(creds, false)}
+              disabled={loading}
+              title="Aggiorna stato"
+              className="h-10 w-10 rounded-full bg-[#1d2129] hover:bg-[#262b35] flex items-center justify-center text-[#c4c7c5] transition cursor-pointer"
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin text-[#6dd5be]' : ''}`} />
+            </button>
+          </div>
+        </header>
+
+        {/* Floating Snackbar Material 3 */}
+        {toast && (
+          <div className="fixed bottom-24 md:bottom-6 right-4 left-4 sm:left-auto sm:w-96 z-50 pointer-events-none">
+            <div
+              className={`pointer-events-auto rounded-2xl px-4 py-3.5 shadow-2xl text-sm flex items-center gap-3 ${
+                toast.kind === 'err'
+                  ? 'bg-[#690005] text-[#ffdad6]'
+                  : toast.kind === 'warn'
+                  ? 'bg-[#4f3200] text-[#ffddb3]'
+                  : 'bg-[#005144] text-[#8bf5df]'
+              }`}
+            >
+              {toast.kind === 'err' ? (
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+              ) : (
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+              )}
+              <span className="leading-snug font-medium">{toast.text}</span>
+            </div>
+          </div>
+        )}
+
+        <main className="w-full max-w-5xl mx-auto px-4 sm:px-8 pt-2 space-y-6 flex-1">
+          {syncError && (
+            <div className="rounded-2xl bg-[#ffb4ab]/15 px-4 py-3 text-xs text-[#ffb4ab] flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>{syncError}</span>
+            </div>
           )}
-        </div>
 
-        {/* Lista Card Agenti */}
-        <section className="space-y-4">
-          {filteredAgents.map(agent => {
-            const isExpanded = Boolean(expandedAgents[agent.id]);
-            const actionInFlight = busyAction[agent.id];
-            const queuedForThisAgent = pendingMacQueue.filter(q => q.agentId === agent.id);
-            const hasUndoableRun =
-              agent.canUndo &&
-              (agent.platform === 'github_actions' ||
-                agent.platform === 'macos_launchd' ||
-                (agent.runs || []).some(r => r.canUndo && !r.undone));
-
-            return (
-              <div
-                key={agent.id}
-                className={`rounded-3xl border transition-all duration-200 ${
-                  agent.enabled
-                    ? 'border-white/[0.1] bg-slate-900/75 shadow-xl shadow-black/20'
-                    : 'border-white/[0.05] bg-slate-900/35 opacity-80'
-                }`}
-              >
-                <div className="p-5 sm:p-6">
-                  <div className="flex items-start justify-between gap-4">
-                    <div className="min-w-0 space-y-1.5">
-                      <div className="flex items-center gap-2.5 flex-wrap">
-                        <span
-                          className={`h-2.5 w-2.5 rounded-full shrink-0 ${
-                            !agent.enabled
-                              ? 'bg-slate-500'
-                              : agent.status === 'error'
-                              ? 'bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.7)]'
-                              : agent.status === 'running'
-                              ? 'bg-sky-400 animate-pulse'
-                              : 'bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.6)]'
-                          }`}
+          {/* ==================== TAB 1: OGGI (GOOGLE HEALTH OVERVIEW) ==================== */}
+          {activeNav === 'today' && (
+            <>
+              {/* Hero Activity Ring Card (Google Health Style) */}
+              <section className="rounded-[28px] bg-[#1d2129] p-5 sm:p-6">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+                  <div className="flex items-center gap-5">
+                    {/* Circular Progress Ring */}
+                    <div className="relative h-24 w-24 shrink-0 flex items-center justify-center">
+                      <svg className="h-24 w-24 -rotate-90" viewBox="0 0 96 96">
+                        <circle
+                          cx="48"
+                          cy="48"
+                          r={ringRadius}
+                          fill="none"
+                          stroke="#262b35"
+                          strokeWidth="9"
                         />
-                        <h2 className="text-base sm:text-lg font-semibold text-white tracking-tight">
-                          {agent.name}
-                        </h2>
-
-                        <span className="rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-0.5 text-[11px] font-medium text-slate-300">
-                          {agent.platformBadge}
+                        <circle
+                          cx="48"
+                          cy="48"
+                          r={ringRadius}
+                          fill="none"
+                          stroke="#6dd5be"
+                          strokeWidth="9"
+                          strokeLinecap="round"
+                          strokeDasharray={ringCircumference}
+                          strokeDashoffset={ringOffset}
+                          className="transition-all duration-500"
+                        />
+                      </svg>
+                      <div className="absolute inset-0 flex flex-col items-center justify-center">
+                        <span className="text-xl font-bold text-white tabular-nums">
+                          {activeCount}/{agents.length}
                         </span>
+                        <span className="text-[10px] text-[#9aa0a6] uppercase tracking-wider">
+                          Attivi
+                        </span>
+                      </div>
+                    </div>
 
-                        {agent.runsWhenMacOff ? (
-                          <span className="rounded-full bg-indigo-500/15 border border-indigo-500/30 px-2.5 py-0.5 text-[11px] font-medium text-indigo-300 inline-flex items-center gap-1">
-                            <Cloud className="h-3 w-3" /> Gira a Mac spento
-                          </span>
-                        ) : (
-                          <span className="rounded-full bg-sky-500/10 border border-sky-500/25 px-2.5 py-0.5 text-[11px] font-medium text-sky-300 inline-flex items-center gap-1">
-                            <Laptop className="h-3 w-3" /> Locale Mac
-                          </span>
+                    <div className="space-y-1.5 min-w-0">
+                      <div className="text-lg sm:text-xl font-semibold text-[#e3e6ec]">
+                        {activeCount === agents.length
+                          ? 'Tutti gli agenti attivi'
+                          : `${activeCount} agenti operativi`}
+                      </div>
+                      <p className="text-xs sm:text-sm text-[#9aa0a6]">
+                        {cloudCount} autonomi nel Cloud 24/7 · {totalRunsRecorded} sessioni registrate
+                      </p>
+                      <div className="pt-1 flex items-center gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => setActiveNav('scanner')}
+                          className="rounded-full bg-[#6dd5be] hover:bg-[#82e2cc] px-4 py-2 text-xs font-semibold text-[#00382e] inline-flex items-center gap-1.5 transition cursor-pointer"
+                        >
+                          <Camera className="h-3.5 w-3.5" /> Scansiona documento
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveNav('activity')}
+                          className="rounded-full bg-[#262b35] hover:bg-[#303642] px-4 py-2 text-xs font-medium text-[#e3e6ec] transition cursor-pointer"
+                        >
+                          Vedi diario
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Mini Stat Tiles */}
+                  <div className="grid grid-cols-3 sm:grid-cols-1 gap-2 sm:w-44 shrink-0">
+                    <div className="rounded-2xl bg-[#262b35] px-3.5 py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-[#9aa0a6]">Cloud</span>
+                      <span className="text-sm font-semibold text-[#a8c7fa] tabular-nums">{cloudCount}</span>
+                    </div>
+                    <div className="rounded-2xl bg-[#262b35] px-3.5 py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-[#9aa0a6]">Sessioni</span>
+                      <span className="text-sm font-semibold text-[#6dd5be] tabular-nums">{totalRunsRecorded}</span>
+                    </div>
+                    <div className="rounded-2xl bg-[#262b35] px-3.5 py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-[#9aa0a6]">Mac</span>
+                      <span
+                        className={`text-xs font-semibold ${
+                          pendingMacQueue.length > 0
+                            ? 'text-[#ffb77c]'
+                            : macOnline
+                            ? 'text-[#6dd5be]'
+                            : 'text-[#9aa0a6]'
+                        }`}
+                      >
+                        {pendingMacQueue.length > 0
+                          ? `${pendingMacQueue.length} coda`
+                          : macOnline
+                          ? 'Online'
+                          : 'Spento'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              {/* Filter Chips Material 3 */}
+              <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                {(
+                  [
+                    ['all', `Tutti (${agents.length})`],
+                    ['cloud', `Cloud (${cloudCount})`],
+                    ['mac', `Mac (${agents.length - cloudCount})`],
+                    ['active', `Attivi (${activeCount})`],
+                  ] as [FilterTab, string][]
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setFilterTab(key)}
+                    className={`rounded-full px-4 py-2 text-xs font-medium whitespace-nowrap transition cursor-pointer ${
+                      filterTab === key
+                        ? 'bg-[#005144] text-[#8bf5df]'
+                        : 'bg-[#1d2129] text-[#9aa0a6] hover:bg-[#262b35] hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Agent Cards (2-col on large Mac screens, 1-col on mobile) */}
+              <section className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                {filteredAgents.map((agent) => {
+                  const isExpanded = Boolean(expandedAgents[agent.id]);
+                  const actionInFlight = busyAction[agent.id];
+                  const queuedForThisAgent = pendingMacQueue.filter((q) => q.agentId === agent.id);
+                  const hasUndoableRun =
+                    agent.canUndo &&
+                    (agent.platform === 'github_actions' ||
+                      agent.platform === 'macos_launchd' ||
+                      (agent.runs || []).some((r) => r.canUndo && !r.undone));
+
+                  return (
+                    <div
+                      key={agent.id}
+                      className={`rounded-[28px] bg-[#1d2129] transition-all flex flex-col justify-between ${
+                        !agent.enabled ? 'opacity-70' : ''
+                      }`}
+                    >
+                      <div className="p-5 space-y-4">
+                        {/* Header Card */}
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-start gap-3.5 min-w-0">
+                            <div
+                              className={`h-11 w-11 rounded-2xl flex items-center justify-center shrink-0 ${
+                                agent.id.includes('scanner')
+                                  ? 'bg-[#005144] text-[#8bf5df]'
+                                  : agent.runsWhenMacOff
+                                  ? 'bg-[#004a77] text-[#c2e7ff]'
+                                  : 'bg-[#262b35] text-[#c4c7c5]'
+                              }`}
+                            >
+                              {agent.id.includes('scanner') ? (
+                                <ScanLine className="h-5 w-5" />
+                              ) : agent.runsWhenMacOff ? (
+                                <Cloud className="h-5 w-5" />
+                              ) : (
+                                <Laptop className="h-5 w-5" />
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <h2 className="text-[16px] font-semibold text-[#e3e6ec] truncate">
+                                  {agent.name}
+                                </h2>
+                                <span
+                                  className={`h-2 w-2 rounded-full shrink-0 ${
+                                    !agent.enabled
+                                      ? 'bg-[#747775]'
+                                      : agent.status === 'error'
+                                      ? 'bg-[#ffb4ab]'
+                                      : agent.status === 'running'
+                                      ? 'bg-[#a8c7fa] animate-pulse'
+                                      : 'bg-[#6dd5be]'
+                                  }`}
+                                />
+                              </div>
+                              <p className="text-xs text-[#9aa0a6] mt-0.5 line-clamp-2">{agent.subtitle}</p>
+                            </div>
+                          </div>
+
+                          {/* Material 3 Switch */}
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={agent.enabled}
+                            disabled={Boolean(actionInFlight)}
+                            onClick={() => handleToggleAgent(agent)}
+                            className={`relative inline-flex h-8 w-[52px] shrink-0 cursor-pointer rounded-full p-1 transition-colors ${
+                              agent.enabled ? 'bg-[#6dd5be]' : 'bg-[#303642]'
+                            } ${actionInFlight === 'toggle' ? 'opacity-60' : ''}`}
+                          >
+                            <span
+                              className={`inline-block h-6 w-6 transform rounded-full shadow transition ${
+                                agent.enabled
+                                  ? 'translate-x-5 bg-[#00382e]'
+                                  : 'translate-x-0 bg-[#9aa0a6]'
+                              }`}
+                            />
+                          </button>
+                        </div>
+
+                        {/* Last Summary Pill */}
+                        <div className="rounded-2xl bg-[#262b35] px-4 py-3 space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-[#9aa0a6]">
+                            <span>{agent.scheduleLabel}</span>
+                            <span>{formatItalianDateTime(agent.lastRunAt)}</span>
+                          </div>
+                          <p className="text-[13px] text-[#e3e6ec] truncate">
+                            {agent.lastSummary || 'Pronto all’uso'}
+                          </p>
+                          {queuedForThisAgent.length > 0 && (
+                            <span className="inline-block mt-1 rounded-full bg-[#4f3200] px-2.5 py-0.5 text-[11px] font-medium text-[#ffddb3]">
+                              In coda ({queuedForThisAgent[0].commandType === 'UNDO_LAST' ? 'Annullamento' : 'Esecuzione'})
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Action Pills */}
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {agent.id.includes('scanner') && (
+                              <button
+                                type="button"
+                                disabled={!agent.enabled}
+                                onClick={() => setActiveNav('scanner')}
+                                className="rounded-full bg-[#6dd5be] hover:bg-[#82e2cc] disabled:opacity-40 px-4 py-2 text-xs font-semibold text-[#00382e] inline-flex items-center gap-1.5 transition cursor-pointer"
+                              >
+                                <Camera className="h-3.5 w-3.5" /> Scansiona
+                              </button>
+                            )}
+
+                            {agent.canRunNow && (
+                              <button
+                                type="button"
+                                disabled={Boolean(actionInFlight)}
+                                onClick={() => handleRunNow(agent)}
+                                className="rounded-full bg-[#005144] hover:bg-[#006152] disabled:opacity-50 px-4 py-2 text-xs font-semibold text-[#8bf5df] inline-flex items-center gap-1.5 transition cursor-pointer"
+                              >
+                                {actionInFlight === 'run' ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Play className="h-3.5 w-3.5 fill-current" />
+                                )}
+                                Esegui
+                              </button>
+                            )}
+
+                            {agent.canUndo && (
+                              <button
+                                type="button"
+                                disabled={Boolean(actionInFlight) || !hasUndoableRun}
+                                onClick={() =>
+                                  setConfirmUndoAgentId((prev) => (prev === agent.id ? null : agent.id))
+                                }
+                                className="rounded-full bg-[#262b35] hover:bg-[#303642] disabled:opacity-35 px-3.5 py-2 text-xs font-medium text-[#ffb77c] inline-flex items-center gap-1.5 transition cursor-pointer"
+                              >
+                                {actionInFlight === 'undo' ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <RotateCcw className="h-3.5 w-3.5" />
+                                )}
+                                Annulla
+                              </button>
+                            )}
+
+                            {agent.targetUrl && (
+                              <a
+                                href={agent.targetUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="rounded-full bg-[#262b35] hover:bg-[#303642] px-3.5 py-2 text-xs font-medium text-[#a8c7fa] inline-flex items-center gap-1 transition"
+                              >
+                                <FileSpreadsheet className="h-3.5 w-3.5" />
+                                File
+                                <ArrowUpRight className="h-3 w-3" />
+                              </a>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => toggleExpandAgent(agent)}
+                            className="rounded-full bg-[#262b35] hover:bg-[#303642] px-3.5 py-2 text-xs font-medium text-[#c4c7c5] inline-flex items-center gap-1 transition cursor-pointer ml-auto"
+                          >
+                            {isExpanded ? 'Chiudi' : `Log (${agent.runs?.length || 0})`}
+                            {isExpanded ? (
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </div>
+
+                        {/* Confirm Undo Inline */}
+                        {confirmUndoAgentId === agent.id && (
+                          <div className="rounded-2xl bg-[#4f3200]/50 p-3.5 flex items-center justify-between gap-3 flex-wrap">
+                            <p className="text-xs text-[#ffddb3]">
+                              <strong>Annullare l&apos;ultima operazione?</strong>
+                            </p>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleConfirmUndo(agent)}
+                                className="rounded-full bg-[#ffb77c] hover:bg-[#ffc899] px-3.5 py-1.5 text-xs font-semibold text-[#3d2400] cursor-pointer"
+                              >
+                                Conferma
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmUndoAgentId(null)}
+                                className="rounded-full bg-[#262b35] px-3 py-1.5 text-xs text-[#c4c7c5] cursor-pointer"
+                              >
+                                Annulla
+                              </button>
+                            </div>
+                          </div>
                         )}
                       </div>
 
-                      <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">{agent.subtitle}</p>
-
-                      <div className="flex items-center gap-3 flex-wrap pt-1 text-xs text-slate-400">
-                        <span className="inline-flex items-center gap-1 text-slate-300">
-                          <Clock className="h-3.5 w-3.5 text-slate-500" />
-                          {agent.scheduleLabel}
-                        </span>
-                        <span>·</span>
-                        <span>Ultimo giro: {formatItalianDateTime(agent.lastRunAt)}</span>
-                      </div>
-                    </div>
-
-                    {/* TOGGLE SWITCH ON / OFF */}
-                    <div className="flex flex-col items-end gap-1 shrink-0">
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={agent.enabled}
-                        disabled={Boolean(actionInFlight)}
-                        onClick={() => handleToggleAgent(agent)}
-                        className={`relative inline-flex h-8 w-14 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                          agent.enabled ? 'bg-emerald-500' : 'bg-slate-700'
-                        } ${actionInFlight === 'toggle' ? 'opacity-60' : ''}`}
-                      >
-                        <span
-                          className={`pointer-events-none inline-block h-7 w-7 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                            agent.enabled ? 'translate-x-6' : 'translate-x-0'
-                          }`}
-                        />
-                      </button>
-                      <span
-                        className={`text-[10px] font-semibold uppercase tracking-wider ${
-                          agent.enabled ? 'text-emerald-400' : 'text-slate-500'
-                        }`}
-                      >
-                        {agent.enabled ? 'Attivo' : 'Spento'}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="mt-4 rounded-2xl bg-slate-950/60 border border-white/[0.05] px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap">
-                    <p className="text-xs sm:text-sm text-slate-200 truncate">
-                      {agent.lastSummary || 'Nessuna operazione ancora registrata'}
-                    </p>
-                    {queuedForThisAgent.length > 0 && (
-                      <span className="rounded-lg bg-amber-500/15 border border-amber-500/30 px-2.5 py-1 text-[11px] font-medium text-amber-300">
-                        ⏳ In coda ({queuedForThisAgent[0].commandType === 'UNDO_LAST' ? 'Annullamento' : 'Esecuzione'})
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="mt-4 flex items-center justify-between gap-2 flex-wrap">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      {agent.id.includes('scanner') && (
-                        <button
-                          type="button"
-                          disabled={!agent.enabled}
-                          onClick={() => setShowScannerModal(true)}
-                          className="rounded-xl bg-gradient-to-r from-emerald-500 to-indigo-500 hover:from-emerald-400 hover:to-indigo-400 disabled:opacity-40 px-3.5 py-2 text-xs font-semibold text-white inline-flex items-center gap-1.5 shadow transition cursor-pointer"
-                        >
-                          <Camera className="h-3.5 w-3.5" />
-                          Scansiona Foto / Carica PDF
-                        </button>
-                      )}
-
-                      {agent.canRunNow && (
-                        <button
-                          type="button"
-                          disabled={Boolean(actionInFlight)}
-                          onClick={() => handleRunNow(agent)}
-                          className="rounded-xl bg-white/[0.07] hover:bg-white/[0.13] disabled:opacity-50 border border-white/10 px-3.5 py-2 text-xs font-medium text-white inline-flex items-center gap-1.5 transition cursor-pointer"
-                        >
-                          {actionInFlight === 'run' ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-400" />
+                      {/* Expandable Runs inside Card */}
+                      {isExpanded && (
+                        <div className="border-t border-white/[0.06] px-5 py-4 space-y-2">
+                          {!agent.runs || agent.runs.length === 0 ? (
+                            <p className="text-xs text-[#9aa0a6]">Nessuna esecuzione registrata.</p>
                           ) : (
-                            <Play className="h-3.5 w-3.5 text-emerald-400 fill-emerald-400" />
-                          )}
-                          Esegui Ora
-                        </button>
-                      )}
-
-                      {agent.canUndo && (
-                        <button
-                          type="button"
-                          disabled={Boolean(actionInFlight) || !hasUndoableRun}
-                          onClick={() =>
-                            setConfirmUndoAgentId(prev => (prev === agent.id ? null : agent.id))
-                          }
-                          className="rounded-xl bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-35 border border-amber-500/25 px-3.5 py-2 text-xs font-medium text-amber-200 inline-flex items-center gap-1.5 transition cursor-pointer"
-                        >
-                          {actionInFlight === 'undo' ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <RotateCcw className="h-3.5 w-3.5 text-amber-400" />
-                          )}
-                          Annulla ultima operazione
-                        </button>
-                      )}
-
-                      {agent.targetUrl && (
-                        <a
-                          href={agent.targetUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="rounded-xl border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] px-3 py-2 text-xs text-emerald-300 inline-flex items-center gap-1.5 transition"
-                        >
-                          <FileSpreadsheet className="h-3.5 w-3.5" />
-                          File Cloud
-                          <ArrowUpRight className="h-3 w-3 opacity-70" />
-                        </a>
-                      )}
-
-                      {agent.externalUrl && (
-                        <a
-                          href={agent.externalUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="rounded-xl border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] px-3 py-2 text-xs text-slate-300 inline-flex items-center gap-1 transition"
-                        >
-                          Console
-                          <ArrowUpRight className="h-3 w-3 opacity-70" />
-                        </a>
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => toggleExpandAgent(agent)}
-                      className="rounded-xl border border-white/10 bg-white/[0.04] hover:bg-white/[0.09] px-3.5 py-2 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 transition cursor-pointer ml-auto"
-                    >
-                      {isExpanded ? (
-                        <>
-                          <ChevronDown className="h-4 w-4 text-indigo-400" />
-                          Nascondi operazioni
-                        </>
-                      ) : (
-                        <>
-                          <ChevronRight className="h-4 w-4 text-slate-400" />
-                          Operazioni ({agent.runs?.length || 0})
-                        </>
-                      )}
-                    </button>
-                  </div>
-
-                  {confirmUndoAgentId === agent.id && (
-                    <div className="mt-3 rounded-2xl border border-amber-500/35 bg-amber-950/40 p-3.5 flex items-center justify-between gap-3 flex-wrap">
-                      <div className="text-xs text-amber-200">
-                        <strong>Confermi l&apos;annullamento dell&apos;ultima operazione?</strong>{' '}
-                        {agent.id.includes('scanner')
-                          ? 'Il PDF appena caricato verrà spostato nel Cestino e l’eventuale spesa contanti verrà stornata.'
-                          : agent.platform === 'apps_script'
-                          ? 'I file smistati torneranno nella cartella e col nome originale.'
-                          : agent.platform === 'github_actions'
-                          ? 'Verrà ripristinata la versione precedente del file su cloud.'
-                          : 'I file dell’ultimo lotto verranno riportati nella posizione originale sul Mac.'}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleConfirmUndo(agent)}
-                          className="rounded-lg bg-amber-500 hover:bg-amber-400 px-3 py-1.5 text-xs font-semibold text-slate-950 transition cursor-pointer"
-                        >
-                          Sì, annulla ora
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmUndoAgentId(null)}
-                          className="rounded-lg border border-white/15 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-white/5 transition cursor-pointer"
-                        >
-                          Chiudi
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {isExpanded && (
-                  <div className="border-t border-white/[0.07] bg-slate-950/55 px-5 sm:px-6 py-4 rounded-b-3xl space-y-2.5">
-                    {(!agent.runs || agent.runs.length === 0) ? (
-                      <p className="text-xs text-slate-500 py-2">
-                        Nessuna esecuzione ancora registrata per questo agente.
-                      </p>
-                    ) : (
-                      agent.runs.map((run: AgentRun) => {
-                        const runOpen = Boolean(expandedRuns[run.id]);
-                        return (
-                          <div
-                            key={run.id}
-                            className="rounded-2xl border border-white/[0.06] bg-slate-900/70 overflow-hidden"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => toggleExpandRun(run.id)}
-                              className="w-full px-4 py-3 text-left flex items-center justify-between gap-3 hover:bg-white/[0.03] transition cursor-pointer"
-                            >
-                              <div className="flex items-center gap-2.5 min-w-0">
-                                {runOpen ? (
-                                  <ChevronDown className="h-4 w-4 text-indigo-400 shrink-0" />
-                                ) : (
-                                  <ChevronRight className="h-4 w-4 text-slate-500 shrink-0" />
-                                )}
-                                <span
-                                  className={`rounded-md px-2 py-0.5 text-[10px] font-semibold uppercase shrink-0 ${
-                                    run.status === 'undone' || run.undone
-                                      ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                                      : run.status === 'error'
-                                      ? 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
-                                      : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/25'
-                                  }`}
-                                >
-                                  {run.undone ? 'Già Annullato' : run.status === 'undone' ? 'Rollback' : run.status === 'error' ? 'Errore' : 'OK'}
-                                </span>
-                                <span className="text-xs sm:text-sm text-slate-200 font-medium truncate">
-                                  {run.summary}
-                                </span>
-                              </div>
-
-                              <div className="flex items-center gap-2 text-[11px] text-slate-400 shrink-0">
-                                <span>{formatItalianDateTime(run.timestamp)}</span>
-                                {run.durationSec > 0 && (
-                                  <span className="hidden sm:inline text-slate-500">({run.durationSec}s)</span>
-                                )}
-                              </div>
-                            </button>
-
-                            {runOpen && (
-                              <div className="border-t border-white/[0.05] bg-slate-950/60 px-4 py-3 space-y-2">
-                                {(!run.operations || run.operations.length === 0) ? (
-                                  <p className="text-xs text-slate-500">Nessun dettaglio aggiuntivo.</p>
-                                ) : (
-                                  run.operations.map((op, idx) => (
-                                    <div
-                                      key={idx}
-                                      className="flex items-start gap-2.5 text-xs py-1 border-b border-white/[0.03] last:border-none"
-                                    >
-                                      <span className="mt-1 h-1.5 w-1.5 rounded-full bg-indigo-400 shrink-0" />
-                                      <div className="min-w-0">
-                                        <div className="text-slate-200 font-mono text-[11px] sm:text-xs break-all">
-                                          {op.label}
-                                        </div>
-                                        {op.detail && (
-                                          <div className="text-slate-400 text-[11px] mt-0.5">{op.detail}</div>
-                                        )}
-                                      </div>
+                            agent.runs.slice(0, 5).map((run: AgentRun) => {
+                              const runOpen = Boolean(expandedRuns[run.id]);
+                              return (
+                                <div key={run.id} className="rounded-2xl bg-[#262b35] overflow-hidden">
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleExpandRun(run.id)}
+                                    className="w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-2 hover:bg-white/[0.03] cursor-pointer"
+                                  >
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <span
+                                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold shrink-0 ${
+                                          run.status === 'undone' || run.undone
+                                            ? 'bg-[#4f3200] text-[#ffddb3]'
+                                            : run.status === 'error'
+                                            ? 'bg-[#690005] text-[#ffdad6]'
+                                            : 'bg-[#005144] text-[#8bf5df]'
+                                        }`}
+                                      >
+                                        {run.undone ? 'Annullato' : run.status === 'error' ? 'Errore' : 'OK'}
+                                      </span>
+                                      <span className="text-xs text-[#e3e6ec] truncate">{run.summary}</span>
                                     </div>
-                                  ))
-                                )}
-                              </div>
+                                    <span className="text-[11px] text-[#9aa0a6] shrink-0">
+                                      {formatItalianDateTime(run.timestamp)}
+                                    </span>
+                                  </button>
+                                  {runOpen && run.operations?.length > 0 && (
+                                    <div className="border-t border-white/[0.06] px-3.5 py-2.5 space-y-1.5">
+                                      {run.operations.map((op, idx) => (
+                                        <div key={idx} className="text-[11px] text-[#c4c7c5]">
+                                          <div className="font-mono break-all">{op.label}</div>
+                                          {op.detail && <div className="text-[#9aa0a6]">{op.detail}</div>}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </section>
+            </>
+          )}
+
+          {/* ==================== TAB 2: SCANNER (INTEGRATO FULL-VIEW) ==================== */}
+          {activeNav === 'scanner' && (
+            <section className="pb-4">
+              <ScannerModal
+                embedded
+                creds={creds}
+                onClose={() => setActiveNav('today')}
+                onCompleted={(newState, msg) => {
+                  setHubState(newState);
+                  showToast(msg, 'ok');
+                }}
+              />
+            </section>
+          )}
+
+          {/* ==================== TAB 3: ATTIVITÀ (DIARIO CRONOLOGICO) ==================== */}
+          {activeNav === 'activity' && (
+            <section className="space-y-4">
+              {/* Filter Chips per Agente */}
+              <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                <button
+                  type="button"
+                  onClick={() => setActivityAgentFilter('all')}
+                  className={`rounded-full px-4 py-2 text-xs font-medium whitespace-nowrap transition cursor-pointer ${
+                    activityAgentFilter === 'all'
+                      ? 'bg-[#005144] text-[#8bf5df]'
+                      : 'bg-[#1d2129] text-[#9aa0a6] hover:bg-[#262b35]'
+                  }`}
+                >
+                  Tutte ({totalRunsRecorded})
+                </button>
+                {agents.map((ag) => (
+                  <button
+                    key={ag.id}
+                    type="button"
+                    onClick={() => setActivityAgentFilter(ag.id)}
+                    className={`rounded-full px-4 py-2 text-xs font-medium whitespace-nowrap transition cursor-pointer ${
+                      activityAgentFilter === ag.id
+                        ? 'bg-[#005144] text-[#8bf5df]'
+                        : 'bg-[#1d2129] text-[#9aa0a6] hover:bg-[#262b35]'
+                    }`}
+                  >
+                    {ag.name}
+                  </button>
+                ))}
+              </div>
+
+              {timelineRuns.length === 0 ? (
+                <div className="rounded-[28px] bg-[#1d2129] p-10 text-center space-y-2">
+                  <Sparkles className="h-7 w-7 text-[#6dd5be] mx-auto" />
+                  <div className="text-sm font-medium text-[#e3e6ec]">Nessuna attività registrata</div>
+                  <p className="text-xs text-[#9aa0a6]">
+                    Le scansioni e le sincronizzazioni compariranno qui in ordine cronologico.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {timelineRuns.map(({ agent, run }) => {
+                    const runOpen = Boolean(expandedRuns[run.id]);
+                    return (
+                      <div key={`${agent.id}_${run.id}`} className="rounded-[22px] bg-[#1d2129] overflow-hidden">
+                        <button
+                          type="button"
+                          onClick={() => toggleExpandRun(run.id)}
+                          className="w-full px-5 py-4 text-left flex items-center justify-between gap-3 hover:bg-white/[0.02] transition cursor-pointer"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span
+                                className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                                  run.status === 'undone' || run.undone
+                                    ? 'bg-[#4f3200] text-[#ffddb3]'
+                                    : run.status === 'error'
+                                    ? 'bg-[#690005] text-[#ffdad6]'
+                                    : 'bg-[#005144] text-[#8bf5df]'
+                                }`}
+                              >
+                                {run.undone ? 'Annullato' : run.status === 'error' ? 'Errore' : 'OK'}
+                              </span>
+                              <span className="text-xs font-medium text-[#a8c7fa]">{agent.name}</span>
+                              <span className="text-[11px] text-[#9aa0a6]">
+                                · {formatItalianDateTime(run.timestamp)}
+                              </span>
+                            </div>
+                            <div className="text-sm text-[#e3e6ec] font-medium truncate">
+                              {run.summary}
+                            </div>
+                          </div>
+                          {runOpen ? (
+                            <ChevronDown className="h-4 w-4 text-[#9aa0a6] shrink-0" />
+                          ) : (
+                            <ChevronRight className="h-4 w-4 text-[#9aa0a6] shrink-0" />
+                          )}
+                        </button>
+
+                        {runOpen && (
+                          <div className="border-t border-white/[0.06] bg-[#171a21] px-5 py-3.5 space-y-2">
+                            {!run.operations || run.operations.length === 0 ? (
+                              <p className="text-xs text-[#9aa0a6]">Nessun dettaglio aggiuntivo.</p>
+                            ) : (
+                              run.operations.map((op, idx) => (
+                                <div key={idx} className="flex items-start gap-2.5 text-xs">
+                                  <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-[#6dd5be] shrink-0" />
+                                  <div className="min-w-0">
+                                    <div className="text-[#e3e6ec] font-mono text-[11px] break-all">
+                                      {op.label}
+                                    </div>
+                                    {op.detail && (
+                                      <div className="text-[#9aa0a6] text-[11px] mt-0.5">{op.detail}</div>
+                                    )}
+                                  </div>
+                                </div>
+                              ))
                             )}
                           </div>
-                        );
-                      })
-                    )}
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* ==================== TAB 4: SISTEMA (DISPOSITIVI, QR, IMPOSTAZIONI) ==================== */}
+          {activeNav === 'system' && (
+            <section className="max-w-2xl space-y-4">
+              {/* Stato Connessione */}
+              <div className="rounded-[28px] bg-[#1d2129] p-5 space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="h-11 w-11 rounded-2xl bg-[#004a77] flex items-center justify-center text-[#c2e7ff]">
+                      <Activity className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <div className="text-[16px] font-semibold text-[#e3e6ec]">Stato Ecosistema</div>
+                      <div className="text-xs text-[#9aa0a6]">
+                        {macOnline ? 'Mac connesso e pronto' : 'Mac spento · Cloud attivo 24/7'}
+                      </div>
+                    </div>
                   </div>
-                )}
+                  <button
+                    type="button"
+                    onClick={() => refreshState(creds, false)}
+                    disabled={loading}
+                    className="rounded-full bg-[#262b35] hover:bg-[#303642] px-4 py-2 text-xs font-medium text-[#e3e6ec] cursor-pointer"
+                  >
+                    Aggiorna
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="rounded-2xl bg-[#262b35] p-3.5">
+                    <div className="text-[11px] text-[#9aa0a6]">Ultimo Heartbeat Mac</div>
+                    <div className="text-sm font-semibold text-white mt-1">
+                      {formatItalianDateTime(hubState?.macHeartbeatAt)}
+                    </div>
+                  </div>
+                  <div className="rounded-2xl bg-[#262b35] p-3.5">
+                    <div className="text-[11px] text-[#9aa0a6]">Coda Comandi Mac</div>
+                    <div className="text-sm font-semibold text-white mt-1">
+                      {pendingMacQueue.length === 0 ? 'Nessuno' : `${pendingMacQueue.length} in attesa`}
+                    </div>
+                  </div>
+                </div>
               </div>
+
+              {/* Azioni di Sistema */}
+              <div className="rounded-[28px] bg-[#1d2129] overflow-hidden divide-y divide-white/[0.06]">
+                <button
+                  type="button"
+                  onClick={() => setShowQrModal(true)}
+                  className="w-full px-5 py-4 flex items-center justify-between gap-3 hover:bg-white/[0.03] transition cursor-pointer"
+                >
+                  <div className="flex items-center gap-3.5">
+                    <div className="h-10 w-10 rounded-2xl bg-[#262b35] flex items-center justify-center text-[#a8c7fa]">
+                      <QrCode className="h-5 w-5" />
+                    </div>
+                    <div className="text-left">
+                      <div className="text-sm font-semibold text-[#e3e6ec]">QR Code di Accesso</div>
+                      <div className="text-xs text-[#9aa0a6]">Collega un altro iPhone, iPad o Mac</div>
+                    </div>
+                  </div>
+                  <ChevronRight className="h-4 w-4 text-[#9aa0a6]" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowAddModal(true)}
+                  className="w-full px-5 py-4 flex items-center justify-between gap-3 hover:bg-white/[0.03] transition cursor-pointer"
+                >
+                  <div className="flex items-center gap-3.5">
+                    <div className="h-10 w-10 rounded-2xl bg-[#262b35] flex items-center justify-center text-[#6dd5be]">
+                      <Plus className="h-5 w-5" />
+                    </div>
+                    <div className="text-left">
+                      <div className="text-sm font-semibold text-[#e3e6ec]">Registra Nuovo Agente</div>
+                      <div className="text-xs text-[#9aa0a6]">Aggiungi un nuovo agente Cloud o Mac</div>
+                    </div>
+                  </div>
+                  <ChevronRight className="h-4 w-4 text-[#9aa0a6]" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (window.confirm('Vuoi scollegare questo dispositivo da AI Mission Control?')) {
+                      clearStoredCredentials();
+                      setCreds(null);
+                    }
+                  }}
+                  className="w-full px-5 py-4 flex items-center justify-between gap-3 hover:bg-[#ffb4ab]/10 transition cursor-pointer"
+                >
+                  <div className="flex items-center gap-3.5">
+                    <div className="h-10 w-10 rounded-2xl bg-[#690005]/50 flex items-center justify-center text-[#ffb4ab]">
+                      <LogOut className="h-5 w-5" />
+                    </div>
+                    <div className="text-left">
+                      <div className="text-sm font-semibold text-[#ffb4ab]">Disconnetti Dispositivo</div>
+                      <div className="text-xs text-[#9aa0a6]">Rimuove le credenziali salvate su questo browser</div>
+                    </div>
+                  </div>
+                  <ChevronRight className="h-4 w-4 text-[#9aa0a6]" />
+                </button>
+              </div>
+            </section>
+          )}
+        </main>
+      </div>
+
+      {/* ==================== MOBILE BOTTOM NAVIGATION BAR (MATERIAL 3) ==================== */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[#171a21]/95 backdrop-blur-xl border-t border-white/[0.06] px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+        <div className="grid grid-cols-4 gap-1 max-w-md mx-auto">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeNav === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveNav(item.id)}
+                className="flex flex-col items-center justify-center gap-1 py-1 cursor-pointer"
+              >
+                <span
+                  className={`px-5 py-1 rounded-full transition-colors ${
+                    isActive ? 'bg-[#005144] text-[#8bf5df]' : 'text-[#9aa0a6]'
+                  }`}
+                >
+                  <Icon className="h-5 w-5" />
+                </span>
+                <span
+                  className={`text-[11px] font-medium ${
+                    isActive ? 'text-[#e3e6ec]' : 'text-[#9aa0a6]'
+                  }`}
+                >
+                  {item.label}
+                </span>
+              </button>
             );
           })}
-        </section>
-      </main>
+        </div>
+      </nav>
 
-      {/* MODALE QR CODE DI ACCESSO PERSONALE */}
+      {/* ==================== MODALE QR CODE ==================== */}
       {showQrModal && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-3xl border border-white/10 bg-slate-900 p-6 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-[28px] bg-[#1d2129] p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <Smartphone className="h-5 w-5 text-indigo-400" />
-                <h3 className="text-base font-semibold text-white">Il Tuo QR Code di Accesso</h3>
+                <Smartphone className="h-5 w-5 text-[#6dd5be]" />
+                <h3 className="text-base font-semibold text-[#e3e6ec]">Il Tuo QR Code di Accesso</h3>
               </div>
               <button
                 onClick={() => setShowQrModal(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+                className="h-8 w-8 rounded-full bg-[#262b35] flex items-center justify-center text-[#9aa0a6] hover:text-white cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Inquadralo dalla schermata iniziale dell&apos;app (pulsante <strong>Scansiona QR Code</strong>) o salvalo come immagine privata: ti autentica all&apos;istante e resta memorizzato sul dispositivo.
+            <p className="text-xs text-[#c4c7c5] leading-relaxed">
+              Inquadralo dalla schermata iniziale dell&apos;app o salvalo come immagine privata: ti autentica all&apos;istante.
             </p>
 
             <div className="flex justify-center py-2">
@@ -1199,8 +1510,8 @@ export default function App() {
                   className="h-56 w-56 rounded-2xl border-4 border-white shadow-lg"
                 />
               ) : (
-                <div className="h-56 w-56 rounded-2xl bg-slate-800 flex items-center justify-center">
-                  <Loader2 className="h-6 w-6 animate-spin text-indigo-400" />
+                <div className="h-56 w-56 rounded-2xl bg-[#262b35] flex items-center justify-center">
+                  <Loader2 className="h-6 w-6 animate-spin text-[#6dd5be]" />
                 </div>
               )}
             </div>
@@ -1210,13 +1521,11 @@ export default function App() {
                 <a
                   href={qrDataUrl}
                   download="QR_Accesso_Privato_Mission_Control.png"
-                  className="rounded-xl bg-indigo-500 hover:bg-indigo-400 py-2.5 px-3 text-xs font-medium text-white flex items-center justify-center gap-1.5 transition"
+                  className="rounded-full bg-[#6dd5be] hover:bg-[#82e2cc] py-2.5 px-3 text-xs font-semibold text-[#00382e] flex items-center justify-center gap-1.5 transition"
                 >
-                  <Download className="h-4 w-4" />
-                  Scarica QR
+                  <Download className="h-4 w-4" /> Scarica QR
                 </a>
               )}
-
               <button
                 type="button"
                 onClick={() => {
@@ -1224,9 +1533,9 @@ export default function App() {
                   setCopiedLink(true);
                   setTimeout(() => setCopiedLink(false), 2500);
                 }}
-                className="rounded-xl border border-white/10 bg-white/[0.06] hover:bg-white/[0.12] py-2.5 px-3 text-xs font-medium text-white flex items-center justify-center gap-1.5 transition cursor-pointer"
+                className="rounded-full bg-[#262b35] hover:bg-[#303642] py-2.5 px-3 text-xs font-medium text-white flex items-center justify-center gap-1.5 transition cursor-pointer"
               >
-                {copiedLink ? <Check className="h-4 w-4 text-emerald-400" /> : <Copy className="h-4 w-4" />}
+                {copiedLink ? <Check className="h-4 w-4 text-[#6dd5be]" /> : <Copy className="h-4 w-4" />}
                 {copiedLink ? 'Copiato!' : 'Copia Link'}
               </button>
             </div>
@@ -1234,18 +1543,18 @@ export default function App() {
         </div>
       )}
 
-      {/* MODALE REGISTRA NUOVO AGENTE */}
+      {/* ==================== MODALE NUOVO AGENTE ==================== */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-lg rounded-3xl border border-white/10 bg-slate-900 p-6 shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-[28px] bg-[#1d2129] p-6 shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <Terminal className="h-5 w-5 text-emerald-400" />
-                <h3 className="text-base font-semibold text-white">Aggiungi Nuovo Agente AI</h3>
+                <Terminal className="h-5 w-5 text-[#6dd5be]" />
+                <h3 className="text-base font-semibold text-[#e3e6ec]">Aggiungi Nuovo Agente AI</h3>
               </div>
               <button
                 onClick={() => setShowAddModal(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+                className="h-8 w-8 rounded-full bg-[#262b35] flex items-center justify-center text-[#9aa0a6] hover:text-white cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1254,88 +1563,67 @@ export default function App() {
             <form onSubmit={handleAddAgent} className="space-y-3.5">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">ID Univoco</label>
+                  <label className="block text-xs text-[#9aa0a6] mb-1">ID Univoco</label>
                   <input
                     required
                     placeholder="es. agente_documenti"
                     value={newAgentId}
-                    onChange={e => setNewAgentId(e.target.value)}
-                    className="w-full rounded-xl border border-white/10 bg-slate-950 px-3 py-2 text-xs text-white"
+                    onChange={(e) => setNewAgentId(e.target.value)}
+                    className="w-full rounded-2xl bg-[#262b35] px-3.5 py-2.5 text-xs text-white focus:outline-none focus:ring-2 focus:ring-[#6dd5be]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Nome Visualizzato</label>
+                  <label className="block text-xs text-[#9aa0a6] mb-1">Nome Visualizzato</label>
                   <input
                     required
                     placeholder="es. Assistente Documenti"
                     value={newAgentName}
-                    onChange={e => setNewAgentName(e.target.value)}
-                    className="w-full rounded-xl border border-white/10 bg-slate-950 px-3 py-2 text-xs text-white"
+                    onChange={(e) => setNewAgentName(e.target.value)}
+                    className="w-full rounded-2xl bg-[#262b35] px-3.5 py-2.5 text-xs text-white focus:outline-none focus:ring-2 focus:ring-[#6dd5be]"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs text-slate-400 mb-1">Descrizione Breve</label>
+                <label className="block text-xs text-[#9aa0a6] mb-1">Descrizione Breve</label>
                 <input
                   placeholder="Cosa fa questo agente..."
                   value={newAgentSub}
-                  onChange={e => setNewAgentSub(e.target.value)}
-                  className="w-full rounded-xl border border-white/10 bg-slate-950 px-3 py-2 text-xs text-white"
+                  onChange={(e) => setNewAgentSub(e.target.value)}
+                  className="w-full rounded-2xl bg-[#262b35] px-3.5 py-2.5 text-xs text-white focus:outline-none focus:ring-2 focus:ring-[#6dd5be]"
                 />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Pianificazione</label>
+                  <label className="block text-xs text-[#9aa0a6] mb-1">Pianificazione</label>
                   <input
                     value={newAgentSchedule}
-                    onChange={e => setNewAgentSchedule(e.target.value)}
-                    className="w-full rounded-xl border border-white/10 bg-slate-950 px-3 py-2 text-xs text-white"
+                    onChange={(e) => setNewAgentSchedule(e.target.value)}
+                    className="w-full rounded-2xl bg-[#262b35] px-3.5 py-2.5 text-xs text-white focus:outline-none focus:ring-2 focus:ring-[#6dd5be]"
                   />
                 </div>
-                <label className="flex items-center gap-2 text-xs text-slate-300 pt-4 cursor-pointer">
+                <label className="flex items-center gap-2 text-xs text-[#c4c7c5] pt-4 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={newAgentCloud}
-                    onChange={e => setNewAgentCloud(e.target.checked)}
-                    className="rounded border-white/20"
+                    onChange={(e) => setNewAgentCloud(e.target.checked)}
+                    className="rounded accent-[#6dd5be]"
                   />
                   Gira nel Cloud (a Mac spento)
                 </label>
               </div>
 
-              <div className="rounded-2xl bg-slate-950 border border-white/[0.06] p-3 text-[11px] text-slate-400 font-mono overflow-x-auto">
-                <div className="text-slate-500 mb-1"># Collegamento automatico in Python (hub_sdk.py):</div>
-                <div className="text-emerald-300">from hub_sdk import MissionControlClient</div>
-                <div>hub = MissionControlClient()</div>
-                <div>if hub.is_enabled(&quot;{newAgentId || 'mio_agente'}&quot;):</div>
-                <div>&nbsp;&nbsp;&nbsp;&nbsp;# ... esegui lavoro agente ...</div>
-                <div>&nbsp;&nbsp;&nbsp;&nbsp;hub.report_run(&quot;{newAgentId || 'mio_agente'}&quot;, summary=&quot;Completato&quot;, operations=[...])</div>
-              </div>
-
               <button
                 type="submit"
                 disabled={Boolean(busyAction._new)}
-                className="w-full rounded-xl bg-indigo-500 hover:bg-indigo-400 py-2.5 text-xs font-semibold text-white transition cursor-pointer"
+                className="w-full rounded-full bg-[#6dd5be] hover:bg-[#82e2cc] py-3 text-sm font-semibold text-[#00382e] transition cursor-pointer"
               >
                 {busyAction._new ? 'Registrazione...' : 'Aggiungi alla Dashboard'}
               </button>
             </form>
           </div>
         </div>
-      )}
-      {/* MODALE SCANNER DOCUMENTI, SCONTRINI E PDF */}
-      {showScannerModal && creds && (
-        <ScannerModal
-          creds={creds}
-          onClose={() => setShowScannerModal(false)}
-          onCompleted={(newState, msg) => {
-            setHubState(newState);
-            setShowScannerModal(false);
-            showToast(msg, 'ok');
-          }}
-        />
       )}
     </div>
   );

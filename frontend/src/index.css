@@ -2,15 +2,28 @@
 
 :root {
   color-scheme: dark;
+  --m3-bg: #111318;
+  --m3-surface-low: #171a21;
+  --m3-surface: #1d2129;
+  --m3-surface-high: #262b35;
+  --m3-surface-highest: #303642;
+  --m3-primary: #6dd5be;
+  --m3-primary-container: #005144;
+  --m3-on-primary-container: #8bf5df;
+  --m3-secondary: #a8c7fa;
+  --m3-secondary-container: #004a77;
+  --m3-text: #e3e6ec;
+  --m3-muted: #9aa0a6;
 }
 
 body {
+  background-color: var(--m3-bg);
+  color: var(--m3-text);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   padding-top: env(safe-area-inset-top);
   padding-bottom: env(safe-area-inset-bottom);
-  background-image:
-    radial-gradient(ellipse 80% 50% at 50% -15%, rgba(99, 102, 241, 0.16), transparent),
-    radial-gradient(ellipse 60% 40% at 90% 10%, rgba(16, 185, 129, 0.08), transparent);
   min-height: 100dvh;
+  -webkit-font-smoothing: antialiased;
 }
 
 @keyframes scannerSlideUp {

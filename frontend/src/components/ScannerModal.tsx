@@ -91,6 +91,7 @@ interface ScannerModalProps {
   creds: HubCredentials;
   onClose: () => void;
   onCompleted: (newState: HubState, toastMessage: string) => void;
+  embedded?: boolean;
 }
 
 type ScannerMode = 'auto' | 'manual';
@@ -141,7 +142,12 @@ function shortSourceLabel(sourceType?: ScanSourceType): { text: string; color: s
   }
 }
 
-export default function ScannerModal({ creds, onClose, onCompleted }: ScannerModalProps) {
+export default function ScannerModal({
+  creds,
+  onClose,
+  onCompleted,
+  embedded = false,
+}: ScannerModalProps) {
   const [mode, setMode] = useState<ScannerMode>(() => loadSavedMode());
   const [strictLocalOnly, setStrictLocalOnly] = useState<boolean>(() => loadStrictLocal());
   const [syncFinanceExcel, setSyncFinanceExcel] = useState<boolean>(() => loadSyncExcel());
@@ -885,15 +891,29 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
       : analysis?.docKindLabel || 'Conferma';
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4">
-      <div className="w-full max-w-lg rounded-t-[24px] sm:rounded-[26px] bg-[#1c1c1e] border border-white/[0.08] shadow-2xl flex flex-col max-h-[94dvh] overflow-hidden text-white">
-        {/* Grabber stile iOS Sheet (solo mobile) */}
-        <div className="pt-2 pb-0.5 flex justify-center sm:hidden shrink-0">
-          <div className="w-9 h-1 rounded-full bg-white/25" />
-        </div>
+    <div
+      className={
+        embedded
+          ? 'w-full max-w-2xl mx-auto'
+          : 'fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4'
+      }
+    >
+      <div
+        className={
+          embedded
+            ? 'w-full rounded-[28px] bg-[#1d2129] flex flex-col overflow-hidden text-[#e3e6ec]'
+            : 'w-full max-w-lg rounded-t-[28px] sm:rounded-[28px] bg-[#1d2129] shadow-2xl flex flex-col max-h-[94dvh] overflow-hidden text-[#e3e6ec]'
+        }
+      >
+        {/* Grabber solo se modale mobile */}
+        {!embedded && (
+          <div className="pt-2.5 pb-0.5 flex justify-center sm:hidden shrink-0">
+            <div className="w-10 h-1 rounded-full bg-white/20" />
+          </div>
+        )}
 
-        {/* Barra di Navigazione stile Apple iOS */}
-        <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between gap-2 shrink-0">
+        {/* Top Bar Material 3 */}
+        <div className="px-5 py-4 border-b border-white/[0.06] flex items-center justify-between gap-2 shrink-0">
           <div className="w-20 flex items-center justify-start">
             {stage === 'confirm' && activeBatchExceptionId ? (
               <button
@@ -902,7 +922,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                   setActiveBatchExceptionId(null);
                   setStage('batch');
                 }}
-                className="text-[15px] text-[#0a84ff] inline-flex items-center gap-0.5 cursor-pointer"
+                className="text-[14px] font-medium text-[#6dd5be] inline-flex items-center gap-0.5 cursor-pointer"
               >
                 <ChevronLeft className="h-4 w-4 -ml-1" /> Coda
               </button>
@@ -910,7 +930,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
               <button
                 type="button"
                 onClick={() => setStage('crop')}
-                className="text-[15px] text-[#0a84ff] inline-flex items-center gap-0.5 cursor-pointer"
+                className="text-[14px] font-medium text-[#6dd5be] inline-flex items-center gap-0.5 cursor-pointer"
               >
                 <ChevronLeft className="h-4 w-4 -ml-1" /> Ritaglio
               </button>
@@ -918,23 +938,33 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
               <button
                 type="button"
                 onClick={resetForNextScan}
-                className="text-[15px] text-[#0a84ff] inline-flex items-center gap-0.5 cursor-pointer"
+                className="text-[14px] font-medium text-[#6dd5be] inline-flex items-center gap-0.5 cursor-pointer"
               >
                 <ChevronLeft className="h-4 w-4 -ml-1" /> Indietro
               </button>
             ) : null}
           </div>
 
-          <h3 className="text-[16px] font-semibold tracking-tight text-white truncate text-center">
+          <h3 className="text-[17px] font-semibold tracking-tight text-[#e3e6ec] truncate text-center">
             {navTitle}
           </h3>
 
           <div className="w-20 flex items-center justify-end">
-            {stage === 'done' ? (
+            {embedded ? (
+              stage !== 'pick' ? (
+                <button
+                  type="button"
+                  onClick={resetForNextScan}
+                  className="text-[13px] font-medium text-[#9aa0a6] hover:text-white cursor-pointer"
+                >
+                  Reset
+                </button>
+              ) : null
+            ) : stage === 'done' ? (
               <button
                 type="button"
                 onClick={handleCloseModal}
-                className="text-[15px] font-semibold text-[#0a84ff] cursor-pointer"
+                className="text-[14px] font-semibold text-[#6dd5be] cursor-pointer"
               >
                 Fine
               </button>
@@ -943,7 +973,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                 type="button"
                 onClick={handleCloseModal}
                 aria-label="Chiudi"
-                className="h-7 w-7 rounded-full bg-[#2c2c2e] hover:bg-[#3a3a3c] flex items-center justify-center text-[#8e8e93] hover:text-white transition cursor-pointer"
+                className="h-8 w-8 rounded-full bg-[#262b35] hover:bg-[#303642] flex items-center justify-center text-[#9aa0a6] hover:text-white transition cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1051,23 +1081,23 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                 }}
               />
 
-              {/* Bottone Primario Apple Blue: Scatta Foto */}
+              {/* Bottone Primario Google Health Material 3: Scatta Foto */}
               <button
                 type="button"
                 onClick={() => cameraInputRef.current?.click()}
-                className="w-full rounded-[16px] bg-[#0a84ff] hover:bg-[#2191ff] active:scale-[0.99] p-4 flex items-center gap-3.5 text-left transition cursor-pointer shadow-lg"
+                className="w-full rounded-[22px] bg-[#005144] hover:bg-[#006152] active:scale-[0.99] p-4 flex items-center gap-3.5 text-left transition cursor-pointer"
               >
-                <div className="h-11 w-11 rounded-[12px] bg-white/20 flex items-center justify-center shrink-0">
-                  <Camera className="h-6 w-6 text-white" />
+                <div className="h-12 w-12 rounded-2xl bg-[#6dd5be]/20 flex items-center justify-center shrink-0">
+                  <Camera className="h-6 w-6 text-[#8bf5df]" />
                 </div>
                 <div>
-                  <div className="text-[16px] font-semibold text-white">Scatta Foto</div>
-                  <div className="text-[12px] text-white/80">Scontrini, referti e documenti cartacei</div>
+                  <div className="text-[16px] font-semibold text-[#8bf5df]">Scatta Foto</div>
+                  <div className="text-[12px] text-[#8bf5df]/80">Scontrini, referti e documenti cartacei</div>
                 </div>
               </button>
 
               {/* Lista Raggruppata iOS: Libreria Foto + File PDF */}
-              <div className="rounded-[12px] bg-[#2c2c2e] overflow-hidden divide-y divide-white/[0.08]">
+              <div className="rounded-[12px] bg-[#262b35] overflow-hidden divide-y divide-white/[0.08]">
                 <button
                   type="button"
                   onClick={() => galleryInputRef.current?.click()}
@@ -1108,7 +1138,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
               </div>
 
               {/* Impostazioni Rapide stile iOS (Excel Finanze + Solo Locale) */}
-              <div className="rounded-[12px] bg-[#2c2c2e] overflow-hidden divide-y divide-white/[0.08]">
+              <div className="rounded-[12px] bg-[#262b35] overflow-hidden divide-y divide-white/[0.08]">
                 <div className="px-4 py-3 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="h-8 w-8 rounded-lg bg-[#ff9f0a]/15 flex items-center justify-center text-[#ff9f0a] shrink-0">
@@ -1203,14 +1233,14 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                   <button
                     type="button"
                     onClick={rotateActivePage}
-                    className="rounded-lg bg-[#2c2c2e] hover:bg-[#3a3a3c] px-2.5 py-1.5 text-[12px] text-white inline-flex items-center gap-1 cursor-pointer"
+                    className="rounded-lg bg-[#262b35] hover:bg-[#3a3a3c] px-2.5 py-1.5 text-[12px] text-white inline-flex items-center gap-1 cursor-pointer"
                   >
                     <RotateCw className="h-3.5 w-3.5" /> Ruota
                   </button>
                   <button
                     type="button"
                     onClick={resetActiveCornersFull}
-                    className="rounded-lg bg-[#2c2c2e] hover:bg-[#3a3a3c] px-2.5 py-1.5 text-[12px] text-white inline-flex items-center gap-1 cursor-pointer"
+                    className="rounded-lg bg-[#262b35] hover:bg-[#3a3a3c] px-2.5 py-1.5 text-[12px] text-white inline-flex items-center gap-1 cursor-pointer"
                   >
                     <Maximize2 className="h-3.5 w-3.5" /> Tutto
                   </button>
@@ -1298,7 +1328,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                       className={`rounded-lg px-3 py-1.5 text-[12px] font-medium transition cursor-pointer ${
                         activePage.filter === fMode
                           ? 'bg-[#0a84ff] text-white'
-                          : 'bg-[#2c2c2e] text-[#aeaeb2] hover:text-white'
+                          : 'bg-[#262b35] text-[#aeaeb2] hover:text-white'
                       }`}
                     >
                       {label}
@@ -1315,7 +1345,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                       className={`h-7 w-7 rounded-lg text-xs font-semibold transition cursor-pointer ${
                         idx === activeIdx
                           ? 'bg-[#0a84ff] text-white'
-                          : 'bg-[#2c2c2e] text-[#8e8e93] hover:text-white'
+                          : 'bg-[#262b35] text-[#8e8e93] hover:text-white'
                       }`}
                     >
                       {idx + 1}
@@ -1336,7 +1366,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                   <button
                     type="button"
                     onClick={() => addPageInputRef.current?.click()}
-                    className="rounded-lg bg-[#2c2c2e] hover:bg-[#3a3a3c] px-2.5 py-1.5 text-[12px] text-[#0a84ff] inline-flex items-center gap-1 cursor-pointer"
+                    className="rounded-lg bg-[#262b35] hover:bg-[#3a3a3c] px-2.5 py-1.5 text-[12px] text-[#0a84ff] inline-flex items-center gap-1 cursor-pointer"
                   >
                     <ImagePlus className="h-3.5 w-3.5" /> Pagina
                   </button>
@@ -1377,7 +1407,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
           {/* ==================== STEP BATCH: CODA MULTI-FILE ==================== */}
           {stage === 'batch' && batchState && (
             <div className="space-y-4">
-              <div className="rounded-[14px] bg-[#2c2c2e] p-4 space-y-3">
+              <div className="rounded-[14px] bg-[#262b35] p-4 space-y-3">
                 <div className="flex items-center gap-3">
                   {batchState.running ? (
                     <Loader2 className="h-5 w-5 animate-spin text-[#0a84ff] shrink-0" />
@@ -1411,19 +1441,19 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                 </div>
 
                 <div className="grid grid-cols-3 gap-2 pt-1 text-center">
-                  <div className="rounded-xl bg-[#1c1c1e] p-2.5">
+                  <div className="rounded-xl bg-[#111318] p-2.5">
                     <div className="text-[18px] font-bold text-[#30d158]">
                       {batchState.archivedLocal}
                     </div>
                     <div className="text-[11px] text-[#8e8e93]">Locale</div>
                   </div>
-                  <div className="rounded-xl bg-[#1c1c1e] p-2.5">
+                  <div className="rounded-xl bg-[#111318] p-2.5">
                     <div className="text-[18px] font-bold text-[#0a84ff]">
                       {batchState.archivedEscalated}
                     </div>
                     <div className="text-[11px] text-[#8e8e93]">OCR Drive</div>
                   </div>
-                  <div className="rounded-xl bg-[#1c1c1e] p-2.5">
+                  <div className="rounded-xl bg-[#111318] p-2.5">
                     <div className="text-[18px] font-bold text-[#ff9f0a]">
                       {batchExceptions.length}
                     </div>
@@ -1431,7 +1461,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                   </div>
                 </div>
                 {syncFinanceExcel && (
-                  <div className="rounded-xl bg-[#1c1c1e] px-3 py-2 flex items-center justify-between text-[12px]">
+                  <div className="rounded-xl bg-[#111318] px-3 py-2 flex items-center justify-between text-[12px]">
                     <span className="text-[#8e8e93] flex items-center gap-1.5">
                       <Wallet className="h-3.5 w-3.5 text-[#ff9f0a]" />
                       Registrati su Excel Finanze
@@ -1448,7 +1478,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                   <div className="px-1 text-[12px] font-medium uppercase tracking-wider text-[#8e8e93]">
                     Richiedono conferma ({batchExceptions.length})
                   </div>
-                  <div className="rounded-[12px] bg-[#2c2c2e] overflow-hidden divide-y divide-white/[0.08] max-h-52 overflow-y-auto">
+                  <div className="rounded-[12px] bg-[#262b35] overflow-hidden divide-y divide-white/[0.08] max-h-52 overflow-y-auto">
                     {batchExceptions.map((item) => (
                       <button
                         key={item.id}
@@ -1491,7 +1521,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                   <button
                     type="button"
                     onClick={resetForNextScan}
-                    className="w-full h-[46px] rounded-[14px] bg-[#2c2c2e] hover:bg-[#3a3a3c] text-[15px] font-medium text-white transition cursor-pointer"
+                    className="w-full h-[46px] rounded-[14px] bg-[#262b35] hover:bg-[#3a3a3c] text-[15px] font-medium text-white transition cursor-pointer"
                   >
                     Scansiona altri file
                   </button>
@@ -1521,12 +1551,12 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                     <span className={srcMeta.color}>{srcMeta.text}</span>
                   </p>
                 </div>
-                <div className="w-full rounded-[12px] bg-[#2c2c2e] px-3.5 py-2.5 text-[12px] font-mono text-[#aeaeb2] break-all">
+                <div className="w-full rounded-[12px] bg-[#262b35] px-3.5 py-2.5 text-[12px] font-mono text-[#aeaeb2] break-all">
                   {autoDoneInfo.fileName}
                 </div>
 
                 {/* Riepilogo esplicito: cosa è successo su Drive & su Excel Finanze */}
-                <div className="w-full rounded-[12px] bg-[#2c2c2e] overflow-hidden divide-y divide-white/[0.08] text-left">
+                <div className="w-full rounded-[12px] bg-[#262b35] overflow-hidden divide-y divide-white/[0.08] text-left">
                   <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
                     <span className="text-[13px] text-[#8e8e93]">Google Drive</span>
                     <span className="text-[13px] font-medium text-[#30d158]">
@@ -1576,7 +1606,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                   type="button"
                   disabled={undoingAuto}
                   onClick={handleUndoAutoCommit}
-                  className="w-full h-[44px] rounded-[14px] bg-[#2c2c2e] hover:bg-[#3a3a3c] text-[15px] font-medium text-[#ff453a] inline-flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                  className="w-full h-[44px] rounded-[14px] bg-[#262b35] hover:bg-[#3a3a3c] text-[15px] font-medium text-[#ff453a] inline-flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50"
                 >
                   {undoingAuto ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -1593,7 +1623,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
           {stage === 'confirm' && analysis && (
             <form id="scanner-confirm-form" onSubmit={handleCommit} className="space-y-5">
               {/* Card Riepilogo Compatta (unico blocco al posto dei due banner giganti) */}
-              <div className="rounded-[12px] bg-[#2c2c2e] p-3.5 flex items-center gap-3">
+              <div className="rounded-[12px] bg-[#262b35] p-3.5 flex items-center gap-3">
                 <div className="h-11 w-11 rounded-[10px] bg-[#0a84ff]/15 flex items-center justify-center shrink-0">
                   <FileText className="h-5 w-5 text-[#0a84ff]" />
                 </div>
@@ -1639,7 +1669,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                 <div className="px-1 text-[12px] font-medium uppercase tracking-wider text-[#8e8e93]">
                   Archiviazione
                 </div>
-                <div className="rounded-[12px] bg-[#2c2c2e] overflow-hidden divide-y divide-white/[0.08]">
+                <div className="rounded-[12px] bg-[#262b35] overflow-hidden divide-y divide-white/[0.08]">
                   <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
                     <span className="text-[15px] text-white shrink-0">Cartella</span>
                     <select
@@ -1648,12 +1678,12 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                       className="min-w-0 max-w-[215px] bg-transparent text-right text-[15px] text-[#0a84ff] focus:outline-none truncate cursor-pointer"
                     >
                       {!foldersList.includes(editFolder) && editFolder && (
-                        <option value={editFolder} className="bg-[#2c2c2e] text-white">
+                        <option value={editFolder} className="bg-[#262b35] text-white">
                           {formatFolderLabel(editFolder)}
                         </option>
                       )}
                       {foldersList.map((f) => (
-                        <option key={f} value={f} className="bg-[#2c2c2e] text-white">
+                        <option key={f} value={f} className="bg-[#262b35] text-white">
                           {formatFolderLabel(f)}
                         </option>
                       ))}
@@ -1716,7 +1746,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                   </p>
                 </div>
               ) : (
-                <div className="rounded-[12px] bg-[#2c2c2e] px-3.5 py-2.5 flex items-center justify-between gap-3">
+                <div className="rounded-[12px] bg-[#262b35] px-3.5 py-2.5 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <Wallet className="h-4 w-4 text-[#ff9f0a] shrink-0" />
                     <span className="text-[14px] text-white truncate">Registra in Excel Finanze</span>
@@ -1744,7 +1774,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
               )}
 
               {editAddToExcel && (
-                <div className="rounded-[12px] bg-[#2c2c2e] overflow-hidden divide-y divide-white/[0.08]">
+                <div className="rounded-[12px] bg-[#262b35] overflow-hidden divide-y divide-white/[0.08]">
                   <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
                     <label className="text-[15px] text-white shrink-0">Importo</label>
                     <div className="flex items-center gap-2">
@@ -1793,7 +1823,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                         className="min-w-0 max-w-[200px] bg-transparent text-right text-[15px] text-[#0a84ff] focus:outline-none cursor-pointer"
                       >
                         {categoriesList.map((c) => (
-                          <option key={c} value={c} className="bg-[#2c2c2e] text-white">
+                          <option key={c} value={c} className="bg-[#262b35] text-white">
                             {c}
                           </option>
                         ))}
@@ -1804,7 +1834,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
               )}
 
               {/* Riga Espandibile "Dettagli file e lettura" (chiusa di default) */}
-              <div className="rounded-[12px] bg-[#2c2c2e] overflow-hidden">
+              <div className="rounded-[12px] bg-[#262b35] overflow-hidden">
                 <button
                   type="button"
                   onClick={() => setDetailsOpen((v) => !v)}
@@ -1824,7 +1854,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                         required
                         value={editFileName}
                         onChange={(e) => setEditFileName(e.target.value)}
-                        className="w-full rounded-lg bg-[#1c1c1e] px-2.5 py-2 text-[12px] font-mono text-[#e5e5ea] focus:outline-none border border-white/10"
+                        className="w-full rounded-lg bg-[#111318] px-2.5 py-2 text-[12px] font-mono text-[#e5e5ea] focus:outline-none border border-white/10"
                       />
                     </div>
 
@@ -1835,7 +1865,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                           type="button"
                           disabled={retryingCloudOcr}
                           onClick={handleOptionalCloudOcrRetry}
-                          className="w-full py-2 rounded-lg bg-[#1c1c1e] hover:bg-white/[0.06] text-[13px] font-medium text-[#0a84ff] inline-flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                          className="w-full py-2 rounded-lg bg-[#111318] hover:bg-white/[0.06] text-[13px] font-medium text-[#0a84ff] inline-flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50"
                         >
                           {retryingCloudOcr ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1847,7 +1877,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                       )}
 
                     {analysis.ocrPreview && (
-                      <div className="text-[11px] font-mono text-[#8e8e93] bg-[#1c1c1e] rounded-lg p-2.5 leading-relaxed break-words">
+                      <div className="text-[11px] font-mono text-[#8e8e93] bg-[#111318] rounded-lg p-2.5 leading-relaxed break-words">
                         {analysis.ocrPreview}
                       </div>
                     )}
@@ -1860,7 +1890,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
 
         {/* Pop-up dal basso NON sovrapposto (docked nel footer flex quando finisce la lettura) */}
         {autoDoneInfo && stage === 'pick' && (
-          <div className="animate-scanner-slide-up border-t border-white/[0.1] bg-[#242426] px-4 pt-3 pb-4 shrink-0 space-y-2.5">
+          <div className="animate-scanner-slide-up border-t border-white/[0.1] bg-[#171a21] px-4 pt-3 pb-4 shrink-0 space-y-2.5">
             <div className="flex items-start justify-between gap-2.5">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className="h-8 w-8 rounded-full bg-[#30d158]/20 flex items-center justify-center shrink-0">
@@ -1890,7 +1920,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
               </button>
             </div>
 
-            <div className="rounded-[10px] bg-[#1c1c1e] px-3 py-2 flex items-center justify-between gap-2 text-[12px]">
+            <div className="rounded-[10px] bg-[#111318] px-3 py-2 flex items-center justify-between gap-2 text-[12px]">
               <span className="text-[#8e8e93]">Excel Finanze</span>
               {autoDoneInfo.excelStatus === 'added' ? (
                 <span className="font-semibold text-[#30d158] truncate">
@@ -1938,12 +1968,12 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
 
         {/* Barra CTA fissa in basso per la schermata Conferma */}
         {stage === 'confirm' && analysis && (
-          <div className="px-4 pt-2.5 pb-5 border-t border-white/[0.08] bg-[#1c1c1e] shrink-0">
+          <div className="px-4 pt-3 pb-5 border-t border-white/[0.06] bg-[#1d2129] shrink-0">
             <button
               type="submit"
               form="scanner-confirm-form"
               disabled={submitting}
-              className="w-full h-[50px] rounded-[14px] bg-[#0a84ff] hover:bg-[#2191ff] disabled:opacity-60 text-[16px] font-semibold text-white inline-flex items-center justify-center gap-2 transition cursor-pointer shadow-lg"
+              className="w-full h-[52px] rounded-full bg-[#6dd5be] hover:bg-[#82e2cc] disabled:opacity-60 text-[15px] font-semibold text-[#00382e] inline-flex items-center justify-center gap-2 transition cursor-pointer"
             >
               {submitting ? (
                 <>
