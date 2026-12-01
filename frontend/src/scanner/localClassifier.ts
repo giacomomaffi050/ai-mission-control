@@ -200,13 +200,16 @@ function extractReceiptTotalAmount(textClean: string): number {
   if (!textClean) return 0;
   const lines = textClean.split(/\n+/).map((l) => l.trim()).filter(Boolean);
 
+  // Priorità 1: pattern forti (inclusi piccoli refusi OCR su scontrini termici: T0TALE, TOT., EUR, €)
   const strongPatterns = [
-    /totale\s+complessivo[^\d]*(\d{1,5}[.,]\d{2})\b/i,
-    /totale\s*(?:euro|eur|€)[^\d]*(\d{1,5}[.,]\d{2})\b/i,
-    /importo\s+pagato[^\d]*(\d{1,5}[.,]\d{2})\b/i,
-    /pagamento\s+(?:contanti|elettronico)[^\d]*(\d{1,5}[.,]\d{2})\b/i,
-    /totale\s+documento[^\d]*(\d{1,5}[.,]\d{2})\b/i,
-    /totale\s+a\s+pagare[^\d]*(\d{1,5}[.,]\d{2})\b/i,
+    /t[o0]t(?:ale|\.)\s+complessiv[oa][^\d]*(\d{1,5}\s*[.,]\s*\d{2})\b/i,
+    /t[o0]t(?:ale|\.)\s*(?:euro|eur|€)[^\d]*(\d{1,5}\s*[.,]\s*\d{2})\b/i,
+    /(?:importo|imp\.?)\s+pagat[oa][^\d]*(\d{1,5}\s*[.,]\s*\d{2})\b/i,
+    /pagamento\s+(?:contant[ei]|elettronic[oa])[^\d]*(\d{1,5}\s*[.,]\s*\d{2})\b/i,
+    /(?:pagobancomat|bancomat|carta\s+di\s+(?:credito|debito)|contactless)[^\d]*(\d{1,5}\s*[.,]\s*\d{2})\b/i,
+    /t[o0]t(?:ale|\.)\s+documento[^\d]*(\d{1,5}\s*[.,]\s*\d{2})\b/i,
+    /t[o0]t(?:ale|\.)\s+a\s+pagare[^\d]*(\d{1,5}\s*[.,]\s*\d{2})\b/i,
+    /t[o0]t(?:ale|\.)\s+generale[^\d]*(\d{1,5}\s*[.,]\s*\d{2})\b/i,
   ];
 
   for (let i = 0; i < lines.length; i++) {
@@ -220,10 +223,23 @@ function extractReceiptTotalAmount(textClean: string): number {
     }
   }
 
+  // Priorità 2: riga con "TOTALE" / "TOT." (escludendo IVA, imposte, sconti, pezzi)
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
-    if (/^totale\b/i.test(ln) && !/iva|impost|scont|pezzi|quantit/i.test(ln)) {
-      const m = (ln + ' ' + (lines[i + 1] || '')).match(/(\d{1,5}[.,]\d{2})\b/);
+    if (/(?:^|\b)t[o0]t(?:ale|\.)\b/i.test(ln) && !/iva|impost|scont|pezzi|quantit|artic/i.test(ln)) {
+      const m = (ln + ' ' + (lines[i + 1] || '')).match(/(\d{1,5}\s*[.,]\s*\d{2})\b/);
+      if (m) {
+        const val = parseEuroFloat(m[1]);
+        if (val > 0 && val < 50000) return val;
+      }
+    }
+  }
+
+  // Priorità 3: riga "CONTANTI" / "ELETTRONICO" seguita da importo > 0 (ignora 0,00)
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    if (/\b(?:contant[ei]|elettronic[oa]|pagato)\b/i.test(ln) && !/resto|iva/i.test(ln)) {
+      const m = (ln + ' ' + (lines[i + 1] || '')).match(/(\d{1,5}\s*[.,]\s*\d{2})\b/);
       if (m) {
         const val = parseEuroFloat(m[1]);
         if (val > 0 && val < 50000) return val;

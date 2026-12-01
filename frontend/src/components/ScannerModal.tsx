@@ -13,6 +13,7 @@ import {
   FolderOpen,
   Image,
   ImagePlus,
+  Layers,
   Loader2,
   Lock,
   Maximize2,
@@ -42,6 +43,10 @@ import {
   type ScanFilterMode,
 } from '../scanner/documentScanner';
 import {
+  processSingleFileHybrid,
+  runHybridEscalationIfNeeded,
+} from '../scanner/hybridPipeline';
+import {
   analyzeScannedTextLocally,
   EXCEL_EXPENSE_CATEGORIES,
   SCANNER_TARGET_FOLDERS,
@@ -62,6 +67,28 @@ interface ScannedPageDraft {
   filter: ScanFilterMode;
 }
 
+interface BatchExceptionItem {
+  id: string;
+  origFileName: string;
+  pdfBase64: string;
+  pdfSizeKB: number;
+  analysis: ScanAnalysisResult;
+  availableFolders: string[];
+  availableCategories: string[];
+}
+
+interface BatchProgressState {
+  running: boolean;
+  total: number;
+  processed: number;
+  currentFileName: string;
+  currentStepLabel: string;
+  archivedLocal: number;
+  archivedEscalated: number;
+  errors: string[];
+  lastState: HubState | null;
+}
+
 interface ScannerModalProps {
   creds: HubCredentials;
   onClose: () => void;
@@ -69,7 +96,7 @@ interface ScannerModalProps {
 }
 
 type ScannerMode = 'auto' | 'manual';
-type ModalStage = 'pick' | 'crop' | 'analyzing' | 'confirm' | 'done';
+type ModalStage = 'pick' | 'crop' | 'analyzing' | 'confirm' | 'done' | 'batch';
 
 const MODE_STORAGE_KEY = 'ai_mission_control_scanner_mode_v1';
 
@@ -96,7 +123,7 @@ function sourceTypeBadge(sourceType?: ScanSourceType): { label: string; tone: st
       };
     case 'cloud_ocr':
       return {
-        label: 'OCR Privato Google Drive',
+        label: 'OCR Privato Drive (Escalation)',
         tone: 'bg-indigo-500/20 text-indigo-200 border-indigo-400/35',
       };
     default:
@@ -112,11 +139,11 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
   const [stage, setStage] = useState<ModalStage>('pick');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Stato di avanzamento analisi locale
+  // Stato di avanzamento analisi singola
   const [progressLabel, setProgressLabel] = useState<string>('Elaborazione sul dispositivo...');
   const [progressPct, setProgressPct] = useState<number>(0);
 
-  // Multi-page image scanner state
+  // Multi-page image scanner state (Manuale o singolo documento)
   const [pages, setPages] = useState<ScannedPageDraft[]>([]);
   const [activeIdx, setActiveIdx] = useState<number>(0);
   const [viewMode, setViewMode] = useState<'corners' | 'preview'>('corners');
@@ -144,7 +171,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
   const [submitting, setSubmitting] = useState(false);
   const [retryingCloudOcr, setRetryingCloudOcr] = useState(false);
 
-  // Auto-commit done state (permette "Annulla" o "+ Scansiona un altro" al volo)
+  // Auto-commit done state
   const [autoDoneInfo, setAutoDoneInfo] = useState<{
     message: string;
     fileName: string;
@@ -153,6 +180,11 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
     state: HubState;
   } | null>(null);
   const [undoingAuto, setUndoingAuto] = useState(false);
+
+  // Batch Queue ("Sole Eccezioni" per N foto/PDF in modalità Auto)
+  const [batchState, setBatchState] = useState<BatchProgressState | null>(null);
+  const [batchExceptions, setBatchExceptions] = useState<BatchExceptionItem[]>([]);
+  const [activeBatchExceptionId, setActiveBatchExceptionId] = useState<string | null>(null);
 
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
@@ -181,12 +213,14 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
     setAnalysis(null);
     setSmartFallbackReason(null);
     setAutoDoneInfo(null);
+    setBatchState(null);
+    setBatchExceptions([]);
+    setActiveBatchExceptionId(null);
     setErrorMsg(null);
     setSubmitting(false);
     setStage('pick');
   };
 
-  // Live preview del documento raddrizzato quando l'utente commuta su "Anteprima Scanner"
   const liveWarpedPreviewUrl = useMemo(() => {
     if (!activePage || viewMode !== 'preview') return '';
     try {
@@ -216,52 +250,52 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
   };
 
   /**
-   * Applica il risultato dell'analisi locale:
-   * - In modalità `auto`: se `confident === true`, archivia SUBITO in 1 solo upload!
-   *   Altrimenti attiva Smart Fallback e apre la schermata di conferma precompilata.
-   * - In modalità `manual`: controlla eventuali duplicati bancari (solo data+importo) e apre la conferma.
+   * Applica il risultato della pipeline ibrida (Locale -> eventuale Escalation Drive OCR):
+   * - In `auto` + `confident`: archivia SUBITO in 1 invio.
+   * - Altrimenti: verifica anti-duplicato leggera (se non già fatta dal cloud) e apre la conferma.
    */
-  const finalizeLocalAnalysis = async (
-    localAnalysis: ScanAnalysisResult,
+  const finalizeHybridAnalysis = async (
+    hybridAnalysis: ScanAnalysisResult,
     b64: string,
-    sourceFileName: string
+    sourceFileName: string,
+    availFolders?: string[],
+    availCats?: string[]
   ) => {
-    // MODALITÀ AUTOMATICA + ALTA CONFIDENZA -> 1-TAP COMMIT IMMEDIATO!
-    if (mode === 'auto' && localAnalysis.confident) {
-      setProgressLabel('Archiviazione rapida su Google Drive (unico invio)...');
-      setProgressPct(92);
+    if (mode === 'auto' && hybridAnalysis.confident) {
+      setProgressLabel('Archiviazione rapida su Google Drive...');
+      setProgressPct(94);
 
       const res = await commitScanRemote(creds, {
         pdfBase64: b64,
         originalFileName: sourceFileName,
-        fileName: localAnalysis.proposedFileName,
-        targetFolder: localAnalysis.targetFolder,
-        docDate: localAnalysis.docDate,
-        merchant: localAnalysis.merchant,
-        amount: Math.abs(localAnalysis.amount || 0),
-        isIncome: localAnalysis.isIncome,
-        addToExcel: localAnalysis.shouldAddToExcel && Math.abs(localAnalysis.amount || 0) > 0,
-        excelCategory: localAnalysis.excelCategory,
-        sourceType: localAnalysis.sourceType,
+        fileName: hybridAnalysis.proposedFileName,
+        targetFolder: hybridAnalysis.targetFolder,
+        docDate: hybridAnalysis.docDate,
+        merchant: hybridAnalysis.merchant,
+        amount: Math.abs(hybridAnalysis.amount || 0),
+        isIncome: hybridAnalysis.isIncome,
+        addToExcel: hybridAnalysis.shouldAddToExcel && Math.abs(hybridAnalysis.amount || 0) > 0,
+        excelCategory: hybridAnalysis.excelCategory,
+        sourceType: hybridAnalysis.sourceType,
         autoCheckDuplicate: true,
       });
 
       setAutoDoneInfo({
         message: res.message,
         fileName: res.fileName,
-        targetFolder: localAnalysis.targetFolder,
-        sourceType: localAnalysis.sourceType,
+        targetFolder: hybridAnalysis.targetFolder,
+        sourceType: hybridAnalysis.sourceType,
         state: res.state,
       });
       setStage('done');
       return;
     }
 
-    // SMART FALLBACK (in Auto) oppure MODALITÀ MANUALE -> Controllo anti-duplicato ultra-leggero (solo data+importo)
-    let enriched = { ...localAnalysis };
-    if (enriched.amount > 0) {
+    // Se non è già passato dall'OCR Drive (che include già il controllo duplicati), fa check leggero
+    let enriched = { ...hybridAnalysis };
+    if (enriched.amount > 0 && enriched.sourceType !== 'cloud_ocr') {
       setProgressLabel('Controllo anti-duplicati Excel (solo data e importo)...');
-      setProgressPct(92);
+      setProgressPct(93);
       const dup = await checkScanDuplicateRemote(
         creds,
         enriched.docDate,
@@ -278,26 +312,141 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
       }
     }
 
-    if (mode === 'auto' && !localAnalysis.confident) {
+    if (mode === 'auto' && !hybridAnalysis.confident) {
       setSmartFallbackReason(
-        localAnalysis.lowTextQuality
-          ? 'Modalità Auto in pausa (Smart Fallback): testo poco leggibile dall’OCR locale, verifica i dati prima di archiviare.'
-          : localAnalysis.docKind === 'scontrino'
-          ? 'Modalità Auto in pausa (Smart Fallback): conferma totale o metodo di pagamento (Contanti / Carta).'
-          : 'Modalità Auto in pausa (Smart Fallback): scegli la cartella di destinazione prima di salvare.'
+        hybridAnalysis.docKind === 'scontrino'
+          ? 'Anche dopo la doppia verifica, conferma totale o metodo di pagamento (Contanti / Carta).'
+          : 'Documento non riconosciuto con certezza: scegli la cartella prima di archiviare.'
       );
     } else {
       setSmartFallbackReason(null);
     }
 
-    populateConfirmForm(enriched);
+    populateConfirmForm(enriched, availFolders, availCats);
     setStage('confirm');
   };
 
   /**
-   * Elabora le pagine immagine già caricate (warp + PDF + OCR locale + classificazione locale).
+   * CODA BATCH IBRIDA ("Sole Eccezioni"):
+   * Elabora N file (foto e/o PDF) in sequenza. Archivia subito tutti quelli sicuri
+   * (in locale o tramite escalation OCR Drive) e raccoglie SOLO i pochi dubbi da confermare.
    */
-  const processImageDraftsLocally = async (drafts: ScannedPageDraft[], sourceName: string) => {
+  const runBatchQueue = async (files: File[]) => {
+    setErrorMsg(null);
+    setPages([]);
+    setActiveBatchExceptionId(null);
+    setBatchExceptions([]);
+    setStage('batch');
+
+    let archivedLocal = 0;
+    let archivedEscalated = 0;
+    const collectedExceptions: BatchExceptionItem[] = [];
+    const errors: string[] = [];
+    let latestState: HubState | null = null;
+
+    setBatchState({
+      running: true,
+      total: files.length,
+      processed: 0,
+      currentFileName: files[0]?.name || '',
+      currentStepLabel: 'Avvio coda ibrida sul dispositivo...',
+      archivedLocal: 0,
+      archivedEscalated: 0,
+      errors: [],
+      lastState: null,
+    });
+
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      setBatchState((prev) =>
+        prev
+          ? {
+              ...prev,
+              currentFileName: f.name,
+              currentStepLabel: 'Analisi locale sul dispositivo...',
+            }
+          : prev
+      );
+
+      try {
+        const res = await processSingleFileHybrid(creds, f, (lbl) => {
+          setBatchState((prev) => (prev ? { ...prev, currentStepLabel: lbl } : prev));
+        });
+
+        if (res.analysis.confident) {
+          setBatchState((prev) =>
+            prev ? { ...prev, currentStepLabel: 'Archiviazione su Google Drive...' } : prev
+          );
+          const committed = await commitScanRemote(creds, {
+            pdfBase64: res.pdfBase64,
+            originalFileName: res.origFileName,
+            fileName: res.analysis.proposedFileName,
+            targetFolder: res.analysis.targetFolder,
+            docDate: res.analysis.docDate,
+            merchant: res.analysis.merchant,
+            amount: Math.abs(res.analysis.amount || 0),
+            isIncome: res.analysis.isIncome,
+            addToExcel:
+              res.analysis.shouldAddToExcel && Math.abs(res.analysis.amount || 0) > 0,
+            excelCategory: res.analysis.excelCategory,
+            sourceType: res.analysis.sourceType,
+            autoCheckDuplicate: true,
+          });
+          latestState = committed.state;
+          if (res.escalatedToDriveOcr) {
+            archivedEscalated++;
+          } else {
+            archivedLocal++;
+          }
+        } else {
+          collectedExceptions.push({
+            id: `exc_${i}_${Date.now()}`,
+            origFileName: res.origFileName,
+            pdfBase64: res.pdfBase64,
+            pdfSizeKB: res.pdfSizeKB,
+            analysis: res.analysis,
+            availableFolders: res.availableFolders,
+            availableCategories: res.availableCategories,
+          });
+          setBatchExceptions([...collectedExceptions]);
+        }
+      } catch (err) {
+        errors.push(`${f.name}: ${err instanceof Error ? err.message : 'errore elaborazione'}`);
+      }
+
+      setBatchState({
+        running: i + 1 < files.length,
+        total: files.length,
+        processed: i + 1,
+        currentFileName: f.name,
+        currentStepLabel: i + 1 < files.length ? 'Passo al file successivo...' : 'Elaborazione completata',
+        archivedLocal,
+        archivedEscalated,
+        errors: [...errors],
+        lastState: latestState,
+      });
+    }
+  };
+
+  const openBatchExceptionForConfirm = (item: BatchExceptionItem) => {
+    setActiveBatchExceptionId(item.id);
+    setPdfBase64(item.pdfBase64);
+    setPdfSizeKB(item.pdfSizeKB);
+    setOrigFileName(item.origFileName);
+    setPages([]);
+    setErrorMsg(null);
+    setSmartFallbackReason(
+      `Eccezione Batch (${item.origFileName}): conferma i dati e passa subito alla prossima.`
+    );
+    populateConfirmForm(item.analysis, item.availableFolders, item.availableCategories);
+    setStage('confirm');
+  };
+
+  /**
+   * Elabora le pagine immagine (1 documento singolo o multipagina manuale)
+   * con pipeline Ibrida: Locale -> eventuale Escalation OCR privato Drive.
+   */
+  const processImageDraftsHybrid = async (drafts: ScannedPageDraft[], sourceName: string) => {
     setErrorMsg(null);
     setSmartFallbackReason(null);
     setProgressLabel('Raddrizzamento prospettico e filtro nitido in locale...');
@@ -311,7 +460,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
       );
 
       setProgressLabel('Creazione PDF compatto nella RAM del dispositivo...');
-      setProgressPct(35);
+      setProgressPct(32);
       const { pdfBase64: b64, byteLength } = await buildPdfBase64FromJpegPages(processed);
       setPdfBase64(b64);
       setPdfSizeKB(Math.max(1, Math.round(byteLength / 1024)));
@@ -321,17 +470,36 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
         (label, p01) => {
           setProgressLabel(label);
           if (typeof p01 === 'number') {
-            setProgressPct(Math.round(35 + p01 * 50));
+            setProgressPct(Math.round(32 + p01 * 48));
           }
         }
       );
 
       setProgressLabel('Classificazione locale del documento...');
-      setProgressPct(88);
+      setProgressPct(82);
       const localAnalysis = analyzeScannedTextLocally(ocrRes.text, sourceName, 'local_ocr_photo');
-      await finalizeLocalAnalysis(localAnalysis, b64, sourceName);
+
+      // Livello 2: Escalation automatica su OCR privato Drive SOLO se il locale non è sicuro
+      const hybrid = await runHybridEscalationIfNeeded(
+        creds,
+        localAnalysis,
+        b64,
+        sourceName,
+        (lbl, p01) => {
+          setProgressLabel(lbl);
+          if (typeof p01 === 'number') setProgressPct(Math.round(p01 * 100));
+        }
+      );
+
+      await finalizeHybridAnalysis(
+        hybrid.analysis,
+        b64,
+        sourceName,
+        hybrid.availableFolders,
+        hybrid.availableCategories
+      );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Errore durante la scansione locale.');
+      setErrorMsg(err instanceof Error ? err.message : 'Errore durante la scansione.');
       setStage(drafts.length > 0 ? 'crop' : 'pick');
     }
   };
@@ -342,6 +510,12 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
     );
     if (arr.length === 0) return;
     setErrorMsg(null);
+
+    // In modalità Auto da 'pick', se selezioni 2+ foto -> Coda Batch ("Sole Eccezioni")!
+    if (mode === 'auto' && stage === 'pick' && arr.length > 1) {
+      await runBatchQueue(arr);
+      return;
+    }
 
     try {
       const built: ScannedPageDraft[] = [];
@@ -370,9 +544,8 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
       setActiveIdx(combined.length - built.length);
       setViewMode('corners');
 
-      // In modalità Auto, se siamo partiti da 'pick', scatta e archivia subito senza fermarsi su 'crop'!
       if (mode === 'auto' && stage === 'pick') {
-        await processImageDraftsLocally(combined, nextOrigName);
+        await processImageDraftsHybrid(combined, nextOrigName);
       } else {
         setStage('crop');
       }
@@ -381,8 +554,19 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
     }
   };
 
-  const handleDirectPdfSelected = async (file: File | undefined) => {
-    if (!file) return;
+  const handleDirectPdfsSelected = async (fileList: FileList | File[]) => {
+    const pdfs = Array.from(fileList).filter(
+      (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
+    );
+    if (pdfs.length === 0) return;
+
+    // Più PDF insieme in Auto -> Coda Batch!
+    if (mode === 'auto' && pdfs.length > 1) {
+      await runBatchQueue(pdfs);
+      return;
+    }
+
+    const file = pdfs[0];
     setErrorMsg(null);
     setSmartFallbackReason(null);
     setPages([]);
@@ -397,7 +581,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
         inspectAndExtractPdfLocally(file, (label, p01) => {
           setProgressLabel(label);
           if (typeof p01 === 'number') {
-            setProgressPct(Math.round(15 + p01 * 70));
+            setProgressPct(Math.round(15 + p01 * 65));
           }
         }),
       ]);
@@ -411,19 +595,35 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
           ? 'PDF digitale rilevato! Classificazione istantanea in locale...'
           : 'Classificazione locale del PDF scansionato...'
       );
-      setProgressPct(88);
+      setProgressPct(82);
 
       const localAnalysis = analyzeScannedTextLocally(extracted.text, file.name, sourceType);
-      await finalizeLocalAnalysis(localAnalysis, b64, file.name);
+
+      // Se è un PDF digitale resta 100% locale; se è un PDF scansionato incerto, scala su OCR Drive
+      const hybrid = await runHybridEscalationIfNeeded(
+        creds,
+        localAnalysis,
+        b64,
+        file.name,
+        (lbl, p01) => {
+          setProgressLabel(lbl);
+          if (typeof p01 === 'number') setProgressPct(Math.round(p01 * 100));
+        }
+      );
+
+      await finalizeHybridAnalysis(
+        hybrid.analysis,
+        b64,
+        file.name,
+        hybrid.availableFolders,
+        hybrid.availableCategories
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Errore analisi locale del PDF.');
       setStage('pick');
     }
   };
 
-  /**
-   * Fallback opzionale su OCR privato di Google Drive — attivato SOLO su clic esplicito dell'utente.
-   */
   const handleOptionalCloudOcrRetry = async () => {
     if (!pdfBase64 || retryingCloudOcr) return;
     setRetryingCloudOcr(true);
@@ -539,6 +739,31 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
         excelCategory: editCategory,
         sourceType: analysis?.sourceType,
       });
+
+      // Se stavamo risolvendo un'eccezione della Coda Batch, passa subito alla prossima!
+      if (activeBatchExceptionId) {
+        const remaining = batchExceptions.filter((x) => x.id !== activeBatchExceptionId);
+        setBatchExceptions(remaining);
+        setBatchState((prev) =>
+          prev
+            ? {
+                ...prev,
+                archivedLocal: prev.archivedLocal + 1,
+                lastState: res.state,
+              }
+            : prev
+        );
+        setSubmitting(false);
+
+        if (remaining.length > 0) {
+          openBatchExceptionForConfirm(remaining[0]);
+        } else {
+          setActiveBatchExceptionId(null);
+          setStage('batch');
+        }
+        return;
+      }
+
       onCompleted(res.state, res.message);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Errore salvataggio su Drive.');
@@ -559,6 +784,22 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
     }
   };
 
+  const handleCloseModal = () => {
+    if (autoDoneInfo) {
+      onCompleted(autoDoneInfo.state, autoDoneInfo.message);
+      return;
+    }
+    if (batchState?.lastState) {
+      const totalOk = batchState.archivedLocal + batchState.archivedEscalated;
+      onCompleted(
+        batchState.lastState,
+        `Coda completata: ${totalOk} file archiviati su Google Drive.`
+      );
+      return;
+    }
+    onClose();
+  };
+
   const srcBadge = sourceTypeBadge(analysis?.sourceType || autoDoneInfo?.sourceType);
 
   return (
@@ -577,27 +818,20 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                 </h3>
                 <p className="text-[11px] text-slate-400 flex items-center gap-1.5 truncate">
                   <Lock className="h-3 w-3 text-emerald-400 shrink-0" />
-                  <span>Analisi 100% locale sul dispositivo · Unico invio su Drive</span>
+                  <span>Ibrido Local-First · Escalation OCR Drive solo se serve</span>
                 </p>
               </div>
             </div>
 
             <button
               type="button"
-              onClick={() => {
-                if (autoDoneInfo) {
-                  onCompleted(autoDoneInfo.state, autoDoneInfo.message);
-                } else {
-                  onClose();
-                }
-              }}
+              onClick={handleCloseModal}
               className="rounded-xl p-2 text-slate-400 hover:bg-white/10 hover:text-white transition cursor-pointer shrink-0"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
 
-          {/* Selettore Modalità (visibile nella schermata di scelta o ritaglio) */}
           {(stage === 'pick' || stage === 'crop') && (
             <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-white/10 bg-slate-950/90 p-1">
               <button
@@ -610,7 +844,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                 }`}
               >
                 <Zap className="h-3.5 w-3.5" />
-                Rapida (Auto)
+                Rapida (Auto + Batch)
               </button>
               <button
                 type="button"
@@ -645,17 +879,21 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
               onDrop={(e) => {
                 e.preventDefault();
                 const files = Array.from(e.dataTransfer.files || []);
-                const pdf = files.find(
+                if (files.length === 0) return;
+                if (mode === 'auto' && files.length > 1) {
+                  void runBatchQueue(files);
+                  return;
+                }
+                const pdfs = files.filter(
                   (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
                 );
-                if (pdf) {
-                  void handleDirectPdfSelected(pdf);
-                } else if (files.length > 0) {
+                if (pdfs.length > 0) {
+                  void handleDirectPdfsSelected(pdfs);
+                } else {
                   void appendImageFiles(files);
                 }
               }}
             >
-              {/* Nota descrittiva della modalità attiva */}
               <div
                 className={`rounded-2xl border px-3.5 py-2.5 text-xs leading-relaxed ${
                   mode === 'auto'
@@ -665,16 +903,15 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
               >
                 {mode === 'auto' ? (
                   <>
-                    <strong>Scatta e via:</strong> ritaglia, legge in locale (o riconosce subito se il PDF è già digitale) e <strong>archivia automaticamente</strong> in un solo passaggio. Se ha dubbi si ferma a chiederti conferma.
+                    <strong>Ibrido Local-First (1 o 50 file):</strong> legge prima sul dispositivo; se uno scontrino è sbiadito scala in automatico sull&apos;OCR privato Drive. Archivia subito i file sicuri e ti chiede conferma <strong>solo per eventuali dubbi</strong>.
                   </>
                 ) : (
                   <>
-                    <strong>Controllo totale:</strong> regola i 4 angoli, ruota, scegli il filtro, aggiungi più pagine e verifica i campi prima del salvataggio su Drive.
+                    <strong>Controllo totale:</strong> regola i 4 angoli, ruota, scegli il filtro, unisci più pagine in un unico PDF e verifica ogni campo prima del salvataggio.
                   </>
                 )}
               </div>
 
-              {/* Input nascosti */}
               <input
                 ref={cameraInputRef}
                 type="file"
@@ -701,14 +938,14 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                 ref={pdfInputRef}
                 type="file"
                 accept="application/pdf,.pdf"
+                multiple
                 className="hidden"
                 onChange={(e) => {
-                  void handleDirectPdfSelected(e.target.files?.[0]);
+                  if (e.target.files?.length) void handleDirectPdfsSelected(e.target.files);
                   e.target.value = '';
                 }}
               />
 
-              {/* Bottone Primario: Fotocamera Diretta */}
               <button
                 type="button"
                 onClick={() => cameraInputRef.current?.click()}
@@ -723,13 +960,12 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                       Scatta Foto Subito
                     </div>
                     <div className="text-xs text-slate-300 mt-0.5 leading-relaxed">
-                      Apre subito la fotocamera per <strong>scontrini</strong> e <strong>documenti cartacei</strong>: ritaglio automatico + OCR 100% locale.
+                      Apre subito la fotocamera per <strong>scontrini</strong> e <strong>documenti cartacei</strong>.
                     </div>
                   </div>
                 </div>
               </button>
 
-              {/* Griglia 2 bottoni: Galleria Foto & Carica PDF */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <button
                   type="button"
@@ -741,9 +977,13 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                       <Image className="h-5 w-5 text-teal-300" />
                     </div>
                     <div>
-                      <div className="text-sm font-semibold text-white">Galleria / Multipagina</div>
+                      <div className="text-sm font-semibold text-white">
+                        {mode === 'auto' ? 'Galleria (1 o Batch)' : 'Galleria / Multipagina'}
+                      </div>
                       <div className="text-[11px] text-slate-400 mt-0.5">
-                        Scegli una o più foto già scattate
+                        {mode === 'auto'
+                          ? 'Seleziona anche 20–50 foto insieme'
+                          : 'Unisci più foto in un unico PDF'}
                       </div>
                     </div>
                   </div>
@@ -761,7 +1001,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                     <div>
                       <div className="text-sm font-semibold text-white">Carica PDF</div>
                       <div className="text-[11px] text-slate-400 mt-0.5">
-                        Rileva se è già digitale (zero OCR)
+                        Rileva subito i PDF digitali (anche multipli)
                       </div>
                     </div>
                   </div>
@@ -770,7 +1010,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
             </div>
           )}
 
-          {/* STEP 2: RITAGLIO PROSPETTICO 4 ANGOLI & FILTRO NITIDO (MODALITÀ MANUALE) */}
+          {/* STEP 2: RITAGLIO PROSPETTICO 4 ANGOLI (MODALITÀ MANUALE) */}
           {stage === 'crop' && activePage && (
             <div className="space-y-4">
               <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -949,16 +1189,16 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
 
               <button
                 type="button"
-                onClick={() => void processImageDraftsLocally(pages, origFileName)}
+                onClick={() => void processImageDraftsHybrid(pages, origFileName)}
                 className="w-full rounded-2xl bg-gradient-to-r from-emerald-500 to-indigo-500 hover:from-emerald-400 hover:to-indigo-400 py-3.5 text-sm font-semibold text-white shadow-lg flex items-center justify-center gap-2 transition cursor-pointer"
               >
                 <Sparkles className="h-4 w-4" />
-                Crea PDF ({pages.length} {pages.length === 1 ? 'pagina' : 'pagine'}) e Analizza in Locale →
+                Crea PDF ({pages.length} {pages.length === 1 ? 'pagina' : 'pagine'}) e Analizza →
               </button>
             </div>
           )}
 
-          {/* STEP 2.5: ANALISI LOCALE IN CORSO */}
+          {/* STEP 2.5: ANALISI IBRIDA IN CORSO */}
           {stage === 'analyzing' && (
             <div className="py-12 flex flex-col items-center justify-center text-center space-y-4">
               <div className="h-14 w-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center">
@@ -967,7 +1207,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
               <div className="space-y-1">
                 <div className="text-sm font-semibold text-white">{progressLabel}</div>
                 <p className="text-xs text-slate-400 max-w-sm">
-                  Tutta la lettura avviene nella RAM del tuo dispositivo. Il testo non lascia mai il browser.
+                  Motore Local-First: prima legge sul dispositivo, poi usa l&apos;OCR privato Drive solo se necessario.
                 </p>
               </div>
               <div className="w-full max-w-xs h-1.5 rounded-full bg-white/10 overflow-hidden">
@@ -976,6 +1216,135 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                   style={{ width: `${Math.max(8, Math.min(100, progressPct))}%` }}
                 />
               </div>
+            </div>
+          )}
+
+          {/* STEP BATCH: CODA MULTI-FILE ("SOLE ECCEZIONI") */}
+          {stage === 'batch' && batchState && (
+            <div className="space-y-4 py-2">
+              <div className="rounded-2xl border border-white/10 bg-slate-950/80 p-5 space-y-3.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {batchState.running ? (
+                      <Loader2 className="h-5 w-5 animate-spin text-emerald-400 shrink-0" />
+                    ) : (
+                      <Layers className="h-5 w-5 text-emerald-400 shrink-0" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-white">
+                        {batchState.running
+                          ? `Elaborazione ${batchState.processed + 1} di ${batchState.total}...`
+                          : `Coda completata (${batchState.processed}/${batchState.total})`}
+                      </div>
+                      <div className="text-xs text-slate-400 truncate">
+                        {batchState.running
+                          ? `${batchState.currentFileName} · ${batchState.currentStepLabel}`
+                          : 'I file sicuri sono già archiviati su Drive.'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-indigo-400 transition-all duration-300"
+                    style={{
+                      width: `${Math.max(
+                        5,
+                        Math.round((batchState.processed / Math.max(1, batchState.total)) * 100)
+                      )}%`,
+                    }}
+                  />
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 pt-1 text-center">
+                  <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/20 p-2.5">
+                    <div className="text-lg font-bold text-emerald-300">
+                      {batchState.archivedLocal}
+                    </div>
+                    <div className="text-[11px] text-slate-400">Archiviati Locale</div>
+                  </div>
+                  <div className="rounded-xl bg-indigo-500/10 border border-indigo-500/20 p-2.5">
+                    <div className="text-lg font-bold text-indigo-300">
+                      {batchState.archivedEscalated}
+                    </div>
+                    <div className="text-[11px] text-slate-400">Escalation Drive</div>
+                  </div>
+                  <div className="rounded-xl bg-amber-500/10 border border-amber-500/20 p-2.5">
+                    <div className="text-lg font-bold text-amber-300">
+                      {batchExceptions.length}
+                    </div>
+                    <div className="text-[11px] text-slate-400">Da confermare</div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Lista SOLO delle eccezioni dubbie */}
+              {!batchState.running && batchExceptions.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="text-xs font-semibold text-amber-200 flex items-center justify-between">
+                    <span>Solo questi {batchExceptions.length} file richiedono conferma:</span>
+                  </div>
+
+                  <div className="space-y-2 max-h-56 overflow-y-auto">
+                    {batchExceptions.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => openBatchExceptionForConfirm(item)}
+                        className="w-full rounded-xl border border-amber-500/25 bg-amber-500/[0.06] hover:bg-amber-500/[0.14] px-3.5 py-2.5 text-left flex items-center justify-between gap-3 transition cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-white truncate">
+                            {item.origFileName}
+                          </div>
+                          <div className="text-[11px] text-slate-400 truncate">
+                            {item.analysis.docKindLabel} · {item.analysis.targetFolder}
+                          </div>
+                        </div>
+                        <span className="text-xs font-semibold text-amber-300 shrink-0">
+                          Conferma →
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => openBatchExceptionForConfirm(batchExceptions[0])}
+                    className="w-full rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 py-3 text-sm font-semibold text-slate-950 shadow-lg transition cursor-pointer"
+                  >
+                    Conferma eccezioni in sequenza ({batchExceptions.length}) →
+                  </button>
+                </div>
+              )}
+
+              {batchState.errors.length > 0 && (
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200 space-y-1">
+                  {batchState.errors.map((e, i) => (
+                    <div key={i}>• {e}</div>
+                  ))}
+                </div>
+              )}
+
+              {!batchState.running && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={resetForNextScan}
+                    className="rounded-2xl border border-white/12 bg-white/[0.05] hover:bg-white/10 py-3 text-xs font-semibold text-white transition cursor-pointer"
+                  >
+                    Scansiona altri file
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCloseModal}
+                    className="rounded-2xl bg-gradient-to-r from-emerald-500 to-indigo-500 hover:from-emerald-400 hover:to-indigo-400 py-3 text-xs font-semibold text-white transition cursor-pointer"
+                  >
+                    Chiudi e torna alla Dashboard
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1025,7 +1394,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
 
               <button
                 type="button"
-                onClick={() => onCompleted(autoDoneInfo.state, autoDoneInfo.message)}
+                onClick={handleCloseModal}
                 className="w-full rounded-xl border border-white/10 bg-white/[0.04] hover:bg-white/[0.08] py-2.5 text-xs font-medium text-slate-300 transition cursor-pointer"
               >
                 Chiudi e torna alla Dashboard
@@ -1033,7 +1402,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
             </div>
           )}
 
-          {/* STEP 3 (MANUALE O SMART FALLBACK): CONFERMA INTELLIGENTE */}
+          {/* STEP 3 (MANUALE O SMART FALLBACK O ECCEZIONE BATCH): CONFERMA */}
           {stage === 'confirm' && analysis && (
             <form onSubmit={handleCommit} className="space-y-4">
               {smartFallbackReason && (
@@ -1043,7 +1412,6 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                 </div>
               )}
 
-              {/* Banner Esito Analisi + Badge Sorgente (Digitale vs OCR Locale) */}
               <div
                 className={`rounded-2xl border p-4 space-y-2 ${
                   analysis.duplicateFound
@@ -1072,13 +1440,10 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                 </div>
                 <p className="text-xs text-slate-200 leading-relaxed">{analysis.advice}</p>
 
-                {/* Fallback opzionale su OCR Drive solo se l'utente lo clicca (mai su PDF già digitali) */}
                 {analysis.sourceType !== 'digital_pdf' && analysis.sourceType !== 'cloud_ocr' && (
                   <div className="pt-1 flex items-center justify-between gap-2 flex-wrap">
                     <span className="text-[11px] text-slate-400">
-                      {analysis.lowTextQuality
-                        ? 'Testo poco nitido sull’OCR locale?'
-                        : 'Vuoi una seconda lettura su testo difficile?'}
+                      Vuoi una seconda lettura su testo difficile?
                     </span>
                     <button
                       type="button"
@@ -1097,11 +1462,10 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                 )}
               </div>
 
-              {/* Campi File & Destinazione Drive */}
               <div className="space-y-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-400 mb-1">
-                    Nome File PDF Finale (Search-First)
+                    Nome File PDF Finale
                   </label>
                   <input
                     required
@@ -1112,7 +1476,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="sm:col-span-2">
+                  <div className="sm:col-span-2 min-w-0">
                     <label className="block text-xs font-medium text-slate-400 mb-1 flex items-center gap-1">
                       <FolderOpen className="h-3.5 w-3.5 text-indigo-400" /> Cartella Google Drive
                     </label>
@@ -1132,20 +1496,19 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                     </select>
                   </div>
 
-                  <div>
+                  <div className="min-w-0">
                     <label className="block text-xs font-medium text-slate-400 mb-1">Data Documento</label>
                     <input
                       type="date"
                       required
                       value={editDate}
                       onChange={(e) => setEditDate(e.target.value)}
-                      className="w-full rounded-xl border border-white/12 bg-slate-950 px-3 py-2.5 text-xs sm:text-sm text-white focus:border-indigo-500 focus:outline-none"
+                      className="w-full min-w-0 max-w-full rounded-xl border border-white/12 bg-slate-950 px-3 py-2.5 text-xs sm:text-sm text-white focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
                 </div>
               </div>
 
-              {/* Box Registrazione Spesa / Entrata in Contanti sull'Excel */}
               <div className="rounded-2xl border border-white/10 bg-slate-950/70 p-4 space-y-3.5">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5">
@@ -1236,7 +1599,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
               {analysis.ocrPreview && (
                 <details className="text-[11px] text-slate-500">
                   <summary className="cursor-pointer hover:text-slate-300">
-                    Mostra estratto testo letto in locale
+                    Mostra estratto testo letto
                   </summary>
                   <p className="mt-1.5 rounded-xl bg-slate-950 p-2.5 font-mono text-slate-400 leading-relaxed">
                     {analysis.ocrPreview}
@@ -1245,7 +1608,19 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
               )}
 
               <div className="flex items-center gap-2.5 pt-1">
-                {pages.length > 0 && (
+                {activeBatchExceptionId ? (
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => {
+                      setActiveBatchExceptionId(null);
+                      setStage('batch');
+                    }}
+                    className="rounded-2xl border border-white/12 bg-white/[0.04] hover:bg-white/[0.08] px-4 py-3 text-xs font-medium text-slate-300 transition cursor-pointer"
+                  >
+                    ← Lista Batch
+                  </button>
+                ) : pages.length > 0 ? (
                   <button
                     type="button"
                     disabled={submitting}
@@ -1254,7 +1629,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                   >
                     ← Ritaglio
                   </button>
-                )}
+                ) : null}
 
                 <button
                   type="submit"
@@ -1267,7 +1642,10 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                     </>
                   ) : (
                     <>
-                      <Check className="h-4 w-4" /> Conferma e Archivia su Drive
+                      <Check className="h-4 w-4" />
+                      {activeBatchExceptionId && batchExceptions.length > 1
+                        ? `Conferma e Prossima (${batchExceptions.length - 1} rim.)`
+                        : 'Conferma e Archivia su Drive'}
                     </>
                   )}
                 </button>
