@@ -12,3 +12,18 @@ body {
     radial-gradient(ellipse 60% 40% at 90% 10%, rgba(16, 185, 129, 0.08), transparent);
   min-height: 100dvh;
 }
+
+@keyframes scannerSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-scanner-slide-up {
+  animation: scannerSlideUp 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}

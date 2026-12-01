@@ -339,7 +339,9 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
         excelCategory: hybridAnalysis.excelCategory,
         state: res.state,
       });
-      setStage('done');
+      setPages([]);
+      setPdfBase64('');
+      setStage('pick');
       return;
     }
 
@@ -812,6 +814,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
     setErrorMsg(null);
     try {
       const res = await undoLastOperationRemote(creds, 'scanner_docs_cloud');
+      setAutoDoneInfo(null);
       onCompleted(res.state, res.message || 'Scansione annullata e rimossa da Drive.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Impossibile annullare.');
@@ -1827,6 +1830,84 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
             </form>
           )}
         </div>
+
+        {/* Pop-up dal basso NON sovrapposto (docked nel footer flex quando finisce la lettura) */}
+        {autoDoneInfo && stage === 'pick' && (
+          <div className="animate-scanner-slide-up border-t border-white/[0.1] bg-[#242426] px-4 pt-3 pb-4 shrink-0 space-y-2.5">
+            <div className="flex items-start justify-between gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="h-8 w-8 rounded-full bg-[#30d158]/20 flex items-center justify-center shrink-0">
+                  <Check className="h-4 w-4 text-[#30d158]" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[14px] font-semibold text-white truncate">
+                    File caricato in {formatFolderLabel(autoDoneInfo.targetFolder)}
+                  </div>
+                  <div className="text-[11px] text-[#8e8e93] flex items-center gap-1.5 flex-wrap">
+                    <span className={srcMeta.color}>{srcMeta.text}</span>
+                    <span>·</span>
+                    <span className="font-mono text-[#aeaeb2] truncate max-w-[200px]">
+                      {autoDoneInfo.fileName}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setAutoDoneInfo(null)}
+                aria-label="Chiudi notifica"
+                className="h-6 w-6 rounded-full bg-white/[0.08] hover:bg-white/[0.15] flex items-center justify-center text-[#8e8e93] hover:text-white shrink-0 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="rounded-[10px] bg-[#1c1c1e] px-3 py-2 flex items-center justify-between gap-2 text-[12px]">
+              <span className="text-[#8e8e93]">Excel Finanze</span>
+              {autoDoneInfo.excelStatus === 'added' ? (
+                <span className="font-semibold text-[#30d158] truncate">
+                  {autoDoneInfo.isIncome ? '+' : '-'}€ {autoDoneInfo.amount.toFixed(2).replace('.', ',')} aggiunto ✓ · {autoDoneInfo.merchant} ({autoDoneInfo.isIncome ? 'Entrate' : autoDoneInfo.excelCategory})
+                </span>
+              ) : autoDoneInfo.excelStatus === 'skipped_duplicate' ? (
+                <span className="font-medium text-[#64d2ff]">
+                  Già sul conto (solo PDF)
+                </span>
+              ) : autoDoneInfo.excelStatus === 'skipped_card' ? (
+                <span className="font-medium text-[#aeaeb2]">
+                  Carta/POS (solo PDF)
+                </span>
+              ) : (
+                <span className="font-medium text-[#8e8e93]">
+                  Non modificato (solo PDF)
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                disabled={undoingAuto}
+                onClick={handleUndoAutoCommit}
+                className="rounded-lg bg-[#ff453a]/15 hover:bg-[#ff453a]/25 px-3 py-1.5 text-[12px] font-medium text-[#ff453a] inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
+              >
+                {undoingAuto ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RotateCcw className="h-3.5 w-3.5" />
+                )}
+                Annulla
+              </button>
+              <button
+                type="button"
+                onClick={handleCloseModal}
+                className="rounded-lg bg-[#0a84ff]/15 hover:bg-[#0a84ff]/25 px-3 py-1.5 text-[12px] font-semibold text-[#0a84ff] transition cursor-pointer"
+              >
+                Torna alla Dashboard
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Barra CTA fissa in basso per la schermata Conferma */}
         {stage === 'confirm' && analysis && (
