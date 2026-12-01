@@ -801,7 +801,34 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
         return;
       }
 
-      onCompleted(res.state, res.message);
+      const wantedExcel = editAddToExcel && Math.abs(parsedAmt) > 0;
+      const isDupSkipped =
+        wantedExcel && /gi[aà]\s+presente\s+in\s+excel/i.test(res.message || '');
+      const excelStatus: 'added' | 'skipped_duplicate' | 'skipped_card' | 'skipped_off' =
+        wantedExcel && !isDupSkipped
+          ? 'added'
+          : isDupSkipped || analysis?.duplicateFound
+          ? 'skipped_duplicate'
+          : analysis?.paymentMethod === 'ELETTRONICO'
+          ? 'skipped_card'
+          : 'skipped_off';
+
+      setAutoDoneInfo({
+        message: res.message,
+        fileName: res.fileName,
+        targetFolder: editFolder,
+        sourceType: analysis?.sourceType,
+        excelStatus,
+        amount: Math.abs(parsedAmt),
+        isIncome: editIsIncome,
+        merchant: editMerchant.trim() || analysis?.merchant || '',
+        excelCategory: editCategory,
+        state: res.state,
+      });
+      setPages([]);
+      setPdfBase64('');
+      setSubmitting(false);
+      setStage('pick');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Errore salvataggio su Drive.');
       setSubmitting(false);
