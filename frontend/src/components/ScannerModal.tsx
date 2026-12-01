@@ -4,21 +4,33 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  Cloud,
   Crop,
   Eye,
+  FileCheck2,
   FileText,
   FileUp,
   FolderOpen,
+  Image,
   ImagePlus,
   Loader2,
+  Lock,
   Maximize2,
+  RotateCcw,
   RotateCw,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Wallet,
   X,
+  Zap,
 } from 'lucide-react';
-import { analyzeScanRemote, commitScanRemote } from '../api/hubClient';
+import {
+  analyzeScanRemote,
+  checkScanDuplicateRemote,
+  commitScanRemote,
+  undoLastOperationRemote,
+} from '../api/hubClient';
 import {
   buildPdfBase64FromJpegPages,
   defaultFullQuad,
@@ -29,7 +41,16 @@ import {
   type QuadCorners,
   type ScanFilterMode,
 } from '../scanner/documentScanner';
-import type { HubCredentials, HubState, ScanAnalysisResult } from '../types';
+import {
+  analyzeScannedTextLocally,
+  EXCEL_EXPENSE_CATEGORIES,
+  SCANNER_TARGET_FOLDERS,
+} from '../scanner/localClassifier';
+import {
+  inspectAndExtractPdfLocally,
+  runLocalOcrOnImages,
+} from '../scanner/localPdfAndOcr';
+import type { HubCredentials, HubState, ScanAnalysisResult, ScanSourceType } from '../types';
 
 interface ScannedPageDraft {
   id: string;
@@ -47,11 +68,53 @@ interface ScannerModalProps {
   onCompleted: (newState: HubState, toastMessage: string) => void;
 }
 
-type ModalStage = 'pick' | 'crop' | 'analyzing' | 'confirm';
+type ScannerMode = 'auto' | 'manual';
+type ModalStage = 'pick' | 'crop' | 'analyzing' | 'confirm' | 'done';
+
+const MODE_STORAGE_KEY = 'ai_mission_control_scanner_mode_v1';
+
+function loadSavedMode(): ScannerMode {
+  try {
+    const raw = localStorage.getItem(MODE_STORAGE_KEY);
+    return raw === 'manual' ? 'manual' : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+function sourceTypeBadge(sourceType?: ScanSourceType): { label: string; tone: string } {
+  switch (sourceType) {
+    case 'digital_pdf':
+      return {
+        label: 'PDF Digitale (lettura istantanea locale)',
+        tone: 'bg-sky-500/20 text-sky-200 border-sky-400/35',
+      };
+    case 'local_ocr_pdf':
+      return {
+        label: 'PDF Scansionato · OCR 100% Locale',
+        tone: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/35',
+      };
+    case 'cloud_ocr':
+      return {
+        label: 'OCR Privato Google Drive',
+        tone: 'bg-indigo-500/20 text-indigo-200 border-indigo-400/35',
+      };
+    default:
+      return {
+        label: 'OCR 100% Locale sul dispositivo',
+        tone: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/35',
+      };
+  }
+}
 
 export default function ScannerModal({ creds, onClose, onCompleted }: ScannerModalProps) {
+  const [mode, setMode] = useState<ScannerMode>(() => loadSavedMode());
   const [stage, setStage] = useState<ModalStage>('pick');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Stato di avanzamento analisi locale
+  const [progressLabel, setProgressLabel] = useState<string>('Elaborazione sul dispositivo...');
+  const [progressPct, setProgressPct] = useState<number>(0);
 
   // Multi-page image scanner state
   const [pages, setPages] = useState<ScannedPageDraft[]>([]);
@@ -66,8 +129,9 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
 
   // Analysis & editable confirmation fields
   const [analysis, setAnalysis] = useState<ScanAnalysisResult | null>(null);
-  const [foldersList, setFoldersList] = useState<string[]>([]);
-  const [categoriesList, setCategoriesList] = useState<string[]>([]);
+  const [smartFallbackReason, setSmartFallbackReason] = useState<string | null>(null);
+  const [foldersList, setFoldersList] = useState<string[]>(SCANNER_TARGET_FOLDERS);
+  const [categoriesList, setCategoriesList] = useState<string[]>(EXCEL_EXPENSE_CATEGORIES);
 
   const [editFileName, setEditFileName] = useState('');
   const [editFolder, setEditFolder] = useState('');
@@ -78,13 +142,49 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
   const [editAddToExcel, setEditAddToExcel] = useState(false);
   const [editCategory, setEditCategory] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [retryingCloudOcr, setRetryingCloudOcr] = useState(false);
 
-  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  // Auto-commit done state (permette "Annulla" o "+ Scansiona un altro" al volo)
+  const [autoDoneInfo, setAutoDoneInfo] = useState<{
+    message: string;
+    fileName: string;
+    targetFolder: string;
+    sourceType?: ScanSourceType;
+    state: HubState;
+  } | null>(null);
+  const [undoingAuto, setUndoingAuto] = useState(false);
+
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const addPageInputRef = useRef<HTMLInputElement | null>(null);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const cropBoxRef = useRef<HTMLDivElement | null>(null);
 
   const activePage = pages[activeIdx] || null;
+
+  const updateMode = (next: ScannerMode) => {
+    setMode(next);
+    try {
+      localStorage.setItem(MODE_STORAGE_KEY, next);
+    } catch {
+      // Ignore
+    }
+  };
+
+  const resetForNextScan = () => {
+    setPages([]);
+    setActiveIdx(0);
+    setViewMode('corners');
+    setPdfBase64('');
+    setPdfSizeKB(0);
+    setOrigFileName('Scansione.pdf');
+    setAnalysis(null);
+    setSmartFallbackReason(null);
+    setAutoDoneInfo(null);
+    setErrorMsg(null);
+    setSubmitting(false);
+    setStage('pick');
+  };
 
   // Live preview del documento raddrizzato quando l'utente commuta su "Anteprima Scanner"
   const liveWarpedPreviewUrl = useMemo(() => {
@@ -96,8 +196,150 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
     }
   }, [activePage, viewMode]);
 
+  const populateConfirmForm = (
+    a: ScanAnalysisResult,
+    availFolders?: string[],
+    availCats?: string[]
+  ) => {
+    setAnalysis(a);
+    if (availFolders && availFolders.length > 0) setFoldersList(availFolders);
+    if (availCats && availCats.length > 0) setCategoriesList(availCats);
+
+    setEditFileName(a.proposedFileName);
+    setEditFolder(a.targetFolder);
+    setEditDate(a.docDate);
+    setEditMerchant(a.merchant);
+    setEditAmount(a.amount > 0 ? a.amount.toFixed(2) : '');
+    setEditIsIncome(a.isIncome);
+    setEditAddToExcel(a.shouldAddToExcel);
+    setEditCategory(a.excelCategory || (availCats?.[0] ?? EXCEL_EXPENSE_CATEGORIES[0]));
+  };
+
+  /**
+   * Applica il risultato dell'analisi locale:
+   * - In modalità `auto`: se `confident === true`, archivia SUBITO in 1 solo upload!
+   *   Altrimenti attiva Smart Fallback e apre la schermata di conferma precompilata.
+   * - In modalità `manual`: controlla eventuali duplicati bancari (solo data+importo) e apre la conferma.
+   */
+  const finalizeLocalAnalysis = async (
+    localAnalysis: ScanAnalysisResult,
+    b64: string,
+    sourceFileName: string
+  ) => {
+    // MODALITÀ AUTOMATICA + ALTA CONFIDENZA -> 1-TAP COMMIT IMMEDIATO!
+    if (mode === 'auto' && localAnalysis.confident) {
+      setProgressLabel('Archiviazione rapida su Google Drive (unico invio)...');
+      setProgressPct(92);
+
+      const res = await commitScanRemote(creds, {
+        pdfBase64: b64,
+        originalFileName: sourceFileName,
+        fileName: localAnalysis.proposedFileName,
+        targetFolder: localAnalysis.targetFolder,
+        docDate: localAnalysis.docDate,
+        merchant: localAnalysis.merchant,
+        amount: Math.abs(localAnalysis.amount || 0),
+        isIncome: localAnalysis.isIncome,
+        addToExcel: localAnalysis.shouldAddToExcel && Math.abs(localAnalysis.amount || 0) > 0,
+        excelCategory: localAnalysis.excelCategory,
+        sourceType: localAnalysis.sourceType,
+        autoCheckDuplicate: true,
+      });
+
+      setAutoDoneInfo({
+        message: res.message,
+        fileName: res.fileName,
+        targetFolder: localAnalysis.targetFolder,
+        sourceType: localAnalysis.sourceType,
+        state: res.state,
+      });
+      setStage('done');
+      return;
+    }
+
+    // SMART FALLBACK (in Auto) oppure MODALITÀ MANUALE -> Controllo anti-duplicato ultra-leggero (solo data+importo)
+    let enriched = { ...localAnalysis };
+    if (enriched.amount > 0) {
+      setProgressLabel('Controllo anti-duplicati Excel (solo data e importo)...');
+      setProgressPct(92);
+      const dup = await checkScanDuplicateRemote(
+        creds,
+        enriched.docDate,
+        enriched.amount,
+        enriched.isIncome
+      );
+      if (dup) {
+        enriched = {
+          ...enriched,
+          duplicateFound: dup,
+          shouldAddToExcel: false,
+          advice: `✅ Già presente nell'Excel Finanze (${dup.d} · ${dup.m} · ${dup.a < 0 ? '-' : '+'}€ ${Math.abs(dup.a).toFixed(2)}): verrà salvato solo il PDF.`,
+        };
+      }
+    }
+
+    if (mode === 'auto' && !localAnalysis.confident) {
+      setSmartFallbackReason(
+        localAnalysis.lowTextQuality
+          ? 'Modalità Auto in pausa (Smart Fallback): testo poco leggibile dall’OCR locale, verifica i dati prima di archiviare.'
+          : localAnalysis.docKind === 'scontrino'
+          ? 'Modalità Auto in pausa (Smart Fallback): conferma totale o metodo di pagamento (Contanti / Carta).'
+          : 'Modalità Auto in pausa (Smart Fallback): scegli la cartella di destinazione prima di salvare.'
+      );
+    } else {
+      setSmartFallbackReason(null);
+    }
+
+    populateConfirmForm(enriched);
+    setStage('confirm');
+  };
+
+  /**
+   * Elabora le pagine immagine già caricate (warp + PDF + OCR locale + classificazione locale).
+   */
+  const processImageDraftsLocally = async (drafts: ScannedPageDraft[], sourceName: string) => {
+    setErrorMsg(null);
+    setSmartFallbackReason(null);
+    setProgressLabel('Raddrizzamento prospettico e filtro nitido in locale...');
+    setProgressPct(15);
+    setStage('analyzing');
+
+    try {
+      await new Promise((r) => setTimeout(r, 35));
+      const processed = drafts.map((pg) =>
+        warpAndEnhanceDocument(pg.sourceCanvas, pg.corners, pg.filter)
+      );
+
+      setProgressLabel('Creazione PDF compatto nella RAM del dispositivo...');
+      setProgressPct(35);
+      const { pdfBase64: b64, byteLength } = await buildPdfBase64FromJpegPages(processed);
+      setPdfBase64(b64);
+      setPdfSizeKB(Math.max(1, Math.round(byteLength / 1024)));
+
+      const ocrRes = await runLocalOcrOnImages(
+        processed.map((p) => p.dataUrl),
+        (label, p01) => {
+          setProgressLabel(label);
+          if (typeof p01 === 'number') {
+            setProgressPct(Math.round(35 + p01 * 50));
+          }
+        }
+      );
+
+      setProgressLabel('Classificazione locale del documento...');
+      setProgressPct(88);
+      const localAnalysis = analyzeScannedTextLocally(ocrRes.text, sourceName, 'local_ocr_photo');
+      await finalizeLocalAnalysis(localAnalysis, b64, sourceName);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Errore durante la scansione locale.');
+      setStage(drafts.length > 0 ? 'crop' : 'pick');
+    }
+  };
+
   const appendImageFiles = async (fileList: FileList | File[]) => {
-    const arr = Array.from(fileList).filter(f => f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name));
+    const arr = Array.from(fileList).filter(
+      (f) => f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name)
+    );
     if (arr.length === 0) return;
     setErrorMsg(null);
 
@@ -111,23 +353,29 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
           file,
           rotation: 0,
           sourceCanvas: canvas,
-          sourcePreviewUrl: canvas.toDataURL('image/jpeg', 0.82),
+          sourcePreviewUrl: canvas.toDataURL('image/jpeg', 0.8),
           corners,
           filter: 'magic',
         });
       }
 
-      setPages(prev => {
-        const combined = [...prev, ...built];
-        setActiveIdx(combined.length - built.length);
-        return combined;
-      });
-      if (pages.length === 0 && arr[0]) {
-        const stem = arr[0].name.replace(/\.[^.]+$/, '');
-        setOrigFileName(`${stem}.pdf`);
+      const stem = arr[0].name.replace(/\.[^.]+$/, '');
+      const nextOrigName = pages.length === 0 ? `${stem}.pdf` : origFileName;
+      if (pages.length === 0) {
+        setOrigFileName(nextOrigName);
       }
+
+      const combined = [...pages, ...built];
+      setPages(combined);
+      setActiveIdx(combined.length - built.length);
       setViewMode('corners');
-      setStage('crop');
+
+      // In modalità Auto, se siamo partiti da 'pick', scatta e archivia subito senza fermarsi su 'crop'!
+      if (mode === 'auto' && stage === 'pick') {
+        await processImageDraftsLocally(combined, nextOrigName);
+      } else {
+        setStage('crop');
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Impossibile caricare la foto selezionata.');
     }
@@ -136,17 +384,64 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
   const handleDirectPdfSelected = async (file: File | undefined) => {
     if (!file) return;
     setErrorMsg(null);
+    setSmartFallbackReason(null);
+    setPages([]);
     setOrigFileName(file.name);
+    setProgressLabel('Verifica formato PDF in locale...');
+    setProgressPct(10);
     setStage('analyzing');
 
     try {
-      const { pdfBase64: b64, byteLength } = await fileToBase64Pdf(file);
+      const [{ pdfBase64: b64, byteLength }, extracted] = await Promise.all([
+        fileToBase64Pdf(file),
+        inspectAndExtractPdfLocally(file, (label, p01) => {
+          setProgressLabel(label);
+          if (typeof p01 === 'number') {
+            setProgressPct(Math.round(15 + p01 * 70));
+          }
+        }),
+      ]);
+
       setPdfBase64(b64);
       setPdfSizeKB(Math.max(1, Math.round(byteLength / 1024)));
-      await runCloudOcrAnalysis(b64, file.name);
+
+      const sourceType: ScanSourceType = extracted.isDigital ? 'digital_pdf' : 'local_ocr_pdf';
+      setProgressLabel(
+        extracted.isDigital
+          ? 'PDF digitale rilevato! Classificazione istantanea in locale...'
+          : 'Classificazione locale del PDF scansionato...'
+      );
+      setProgressPct(88);
+
+      const localAnalysis = analyzeScannedTextLocally(extracted.text, file.name, sourceType);
+      await finalizeLocalAnalysis(localAnalysis, b64, file.name);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Errore caricamento PDF.');
+      setErrorMsg(err instanceof Error ? err.message : 'Errore analisi locale del PDF.');
       setStage('pick');
+    }
+  };
+
+  /**
+   * Fallback opzionale su OCR privato di Google Drive — attivato SOLO su clic esplicito dell'utente.
+   */
+  const handleOptionalCloudOcrRetry = async () => {
+    if (!pdfBase64 || retryingCloudOcr) return;
+    setRetryingCloudOcr(true);
+    setErrorMsg(null);
+    try {
+      const res = await analyzeScanRemote(creds, pdfBase64, origFileName);
+      populateConfirmForm(
+        { ...res.analysis, sourceType: 'cloud_ocr', lowTextQuality: false },
+        res.availableFolders,
+        res.availableCategories
+      );
+      setSmartFallbackReason(null);
+    } catch (err) {
+      setErrorMsg(
+        `OCR privato Drive non riuscito: ${err instanceof Error ? err.message : String(err)}`
+      );
+    } finally {
+      setRetryingCloudOcr(false);
     }
   };
 
@@ -155,14 +450,14 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
     const nextRot = (activePage.rotation + 90) % 360;
     const canvas = await loadImageToCanvas(activePage.file, nextRot);
     const corners = detectDocumentCorners(canvas);
-    setPages(prev =>
+    setPages((prev) =>
       prev.map((p, i) =>
         i === activeIdx
           ? {
               ...p,
               rotation: nextRot,
               sourceCanvas: canvas,
-              sourcePreviewUrl: canvas.toDataURL('image/jpeg', 0.82),
+              sourcePreviewUrl: canvas.toDataURL('image/jpeg', 0.8),
               corners,
             }
           : p
@@ -171,11 +466,13 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
   };
 
   const updateActiveFilter = (filter: ScanFilterMode) => {
-    setPages(prev => prev.map((p, i) => (i === activeIdx ? { ...p, filter } : p)));
+    setPages((prev) => prev.map((p, i) => (i === activeIdx ? { ...p, filter } : p)));
   };
 
   const resetActiveCornersFull = () => {
-    setPages(prev => prev.map((p, i) => (i === activeIdx ? { ...p, corners: defaultFullQuad(0.015) } : p)));
+    setPages((prev) =>
+      prev.map((p, i) => (i === activeIdx ? { ...p, corners: defaultFullQuad(0.015) } : p))
+    );
   };
 
   const removeActivePage = () => {
@@ -184,8 +481,8 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
       setStage('pick');
       return;
     }
-    setPages(prev => prev.filter((_, i) => i !== activeIdx));
-    setActiveIdx(prev => Math.max(0, prev - 1));
+    setPages((prev) => prev.filter((_, i) => i !== activeIdx));
+    setActiveIdx((prev) => Math.max(0, prev - 1));
   };
 
   const handlePointerMoveCorner = useCallback(
@@ -197,7 +494,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
       const nx = Math.max(0.005, Math.min(0.995, (clientX - rect.left) / rect.width));
       const ny = Math.max(0.005, Math.min(0.995, (clientY - rect.top) / rect.height));
 
-      setPages(prev =>
+      setPages((prev) =>
         prev.map((p, idx) => {
           if (idx !== activeIdx) return p;
           const nextCorners: QuadCorners = [
@@ -221,50 +518,6 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
     return () => window.removeEventListener('pointerup', onUp);
   }, [draggingCorner]);
 
-  const buildPdfAndAnalyze = async () => {
-    if (pages.length === 0) return;
-    setErrorMsg(null);
-    setStage('analyzing');
-
-    try {
-      // Lascia un frame alla UI per mostrare lo stato di elaborazione
-      await new Promise(r => setTimeout(r, 40));
-      const processed = pages.map(pg => warpAndEnhanceDocument(pg.sourceCanvas, pg.corners, pg.filter));
-      const { pdfBase64: b64, byteLength } = await buildPdfBase64FromJpegPages(processed);
-      setPdfBase64(b64);
-      setPdfSizeKB(Math.max(1, Math.round(byteLength / 1024)));
-      await runCloudOcrAnalysis(b64, origFileName);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Errore durante la generazione del PDF.');
-      setStage('crop');
-    }
-  };
-
-  const runCloudOcrAnalysis = async (b64: string, sourceName: string) => {
-    try {
-      const res = await analyzeScanRemote(creds, b64, sourceName);
-      const a = res.analysis;
-      setAnalysis(a);
-      setFoldersList(res.availableFolders);
-      setCategoriesList(res.availableCategories);
-
-      setEditFileName(a.proposedFileName);
-      setEditFolder(a.targetFolder);
-      setEditDate(a.docDate);
-      setEditMerchant(a.merchant);
-      setEditAmount(a.amount > 0 ? a.amount.toFixed(2) : '');
-      setEditIsIncome(a.isIncome);
-      setEditAddToExcel(a.shouldAddToExcel);
-      setEditCategory(a.excelCategory || res.availableCategories[0] || '');
-      setStage('confirm');
-    } catch (err) {
-      setErrorMsg(
-        `Analisi OCR cloud fallita: ${err instanceof Error ? err.message : String(err)}`
-      );
-      setStage(pages.length > 0 ? 'crop' : 'pick');
-    }
-  };
-
   const handleCommit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pdfBase64 || submitting) return;
@@ -284,6 +537,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
         isIncome: editIsIncome,
         addToExcel: editAddToExcel && Math.abs(parsedAmt) > 0,
         excelCategory: editCategory,
+        sourceType: analysis?.sourceType,
       });
       onCompleted(res.state, res.message);
     } catch (err) {
@@ -292,31 +546,86 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
     }
   };
 
+  const handleUndoAutoCommit = async () => {
+    if (!autoDoneInfo || undoingAuto) return;
+    setUndoingAuto(true);
+    setErrorMsg(null);
+    try {
+      const res = await undoLastOperationRemote(creds, 'scanner_docs_cloud');
+      onCompleted(res.state, res.message || 'Scansione annullata e rimossa da Drive.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Impossibile annullare l’archiviazione.');
+      setUndoingAuto(false);
+    }
+  };
+
+  const srcBadge = sourceTypeBadge(analysis?.sourceType || autoDoneInfo?.sourceType);
+
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-2 sm:p-4">
       <div className="w-full max-w-2xl rounded-3xl border border-white/12 bg-slate-900 shadow-2xl flex flex-col max-h-[94dvh] overflow-hidden">
-        {/* Header Modale */}
-        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-emerald-500 to-indigo-500 flex items-center justify-center">
-              <Camera className="h-4 w-4 text-white" />
+        {/* Header Modale + Selettore Rapida (Auto) / Manuale */}
+        <div className="px-5 py-4 border-b border-white/[0.08] flex flex-col gap-3 shrink-0">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-emerald-500 to-indigo-500 flex items-center justify-center shrink-0">
+                <Camera className="h-4 w-4 text-white" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-semibold text-white truncate">
+                  Scanner Documenti, Scontrini &amp; PDF
+                </h3>
+                <p className="text-[11px] text-slate-400 flex items-center gap-1.5 truncate">
+                  <Lock className="h-3 w-3 text-emerald-400 shrink-0" />
+                  <span>Analisi 100% locale sul dispositivo · Unico invio su Drive</span>
+                </p>
+              </div>
             </div>
-            <div>
-              <h3 className="text-sm sm:text-base font-semibold text-white">
-                Scanner Documenti, Scontrini & Upload PDF
-              </h3>
-              <p className="text-[11px] text-slate-400">
-                Ritaglio PDF 100% locale · OCR privato Drive · Riconciliazione Contanti
-              </p>
-            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (autoDoneInfo) {
+                  onCompleted(autoDoneInfo.state, autoDoneInfo.message);
+                } else {
+                  onClose();
+                }
+              }}
+              className="rounded-xl p-2 text-slate-400 hover:bg-white/10 hover:text-white transition cursor-pointer shrink-0"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-xl p-2 text-slate-400 hover:bg-white/10 hover:text-white transition cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
+
+          {/* Selettore Modalità (visibile nella schermata di scelta o ritaglio) */}
+          {(stage === 'pick' || stage === 'crop') && (
+            <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-white/10 bg-slate-950/90 p-1">
+              <button
+                type="button"
+                onClick={() => updateMode('auto')}
+                className={`rounded-xl px-3 py-2 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                  mode === 'auto'
+                    ? 'bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 shadow'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <Zap className="h-3.5 w-3.5" />
+                Rapida (Auto)
+              </button>
+              <button
+                type="button"
+                onClick={() => updateMode('manual')}
+                className={`rounded-xl px-3 py-2 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                  mode === 'manual'
+                    ? 'bg-indigo-500 text-white shadow'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                Manuale
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Corpo Scorrevole */}
@@ -328,15 +637,17 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
             </div>
           )}
 
-          {/* STEP 1: SCELTA FOTO O PDF */}
+          {/* STEP 1: SCELTA FOTO DIRETTA, GALLERIA O PDF */}
           {stage === 'pick' && (
             <div
-              className="space-y-3 py-2"
-              onDragOver={e => e.preventDefault()}
-              onDrop={e => {
+              className="space-y-3 py-1"
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
                 e.preventDefault();
                 const files = Array.from(e.dataTransfer.files || []);
-                const pdf = files.find(f => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'));
+                const pdf = files.find(
+                  (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
+                );
                 if (pdf) {
                   void handleDirectPdfSelected(pdf);
                 } else if (files.length > 0) {
@@ -344,75 +655,124 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                 }
               }}
             >
+              {/* Nota descrittiva della modalità attiva */}
+              <div
+                className={`rounded-2xl border px-3.5 py-2.5 text-xs leading-relaxed ${
+                  mode === 'auto'
+                    ? 'border-emerald-500/25 bg-emerald-500/[0.07] text-emerald-100'
+                    : 'border-indigo-500/25 bg-indigo-500/[0.07] text-indigo-100'
+                }`}
+              >
+                {mode === 'auto' ? (
+                  <>
+                    <strong>Scatta e via:</strong> ritaglia, legge in locale (o riconosce subito se il PDF è già digitale) e <strong>archivia automaticamente</strong> in un solo passaggio. Se ha dubbi si ferma a chiederti conferma.
+                  </>
+                ) : (
+                  <>
+                    <strong>Controllo totale:</strong> regola i 4 angoli, ruota, scegli il filtro, aggiungi più pagine e verifica i campi prima del salvataggio su Drive.
+                  </>
+                )}
+              </div>
+
+              {/* Input nascosti */}
               <input
-                ref={photoInputRef}
+                ref={cameraInputRef}
                 type="file"
                 accept="image/*"
-                multiple
+                capture="environment"
                 className="hidden"
-                onChange={e => {
+                onChange={(e) => {
                   if (e.target.files?.length) void appendImageFiles(e.target.files);
                   e.target.value = '';
                 }}
               />
-
-              <button
-                type="button"
-                onClick={() => photoInputRef.current?.click()}
-                className="w-full rounded-2xl border border-emerald-500/30 bg-gradient-to-br from-emerald-500/15 to-indigo-500/15 hover:from-emerald-500/25 hover:to-indigo-500/25 p-6 text-left transition cursor-pointer group"
-              >
-                <div className="flex items-center gap-4">
-                  <div className="h-12 w-12 rounded-2xl bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center shrink-0 group-hover:scale-105 transition">
-                    <Camera className="h-6 w-6 text-emerald-300" />
-                  </div>
-                  <div>
-                    <div className="text-sm sm:text-base font-semibold text-white">
-                      Scatta Foto o Scegli dalla Galleria
-                    </div>
-                    <div className="text-xs text-slate-300 mt-1 leading-relaxed">
-                      Ideale per <strong>scontrini</strong>, <strong>referti cartacei</strong> o <strong>documenti</strong> (anche multipagina): raddrizza i bordi, rimuove le ombre come CamScanner e crea il PDF.
-                    </div>
-                  </div>
-                </div>
-              </button>
-
+              <input
+                ref={galleryInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files?.length) void appendImageFiles(e.target.files);
+                  e.target.value = '';
+                }}
+              />
               <input
                 ref={pdfInputRef}
                 type="file"
                 accept="application/pdf,.pdf"
                 className="hidden"
-                onChange={e => {
+                onChange={(e) => {
                   void handleDirectPdfSelected(e.target.files?.[0]);
                   e.target.value = '';
                 }}
               />
 
+              {/* Bottone Primario: Fotocamera Diretta */}
               <button
                 type="button"
-                onClick={() => pdfInputRef.current?.click()}
-                className="w-full rounded-2xl border border-white/10 bg-white/[0.04] hover:bg-white/[0.08] p-5 text-left transition cursor-pointer group"
+                onClick={() => cameraInputRef.current?.click()}
+                className="w-full rounded-2xl border border-emerald-500/35 bg-gradient-to-br from-emerald-500/20 to-indigo-500/15 hover:from-emerald-500/30 hover:to-indigo-500/25 p-5 text-left transition cursor-pointer group"
               >
                 <div className="flex items-center gap-4">
-                  <div className="h-12 w-12 rounded-2xl bg-indigo-500/15 border border-indigo-400/25 flex items-center justify-center shrink-0 group-hover:scale-105 transition">
-                    <FileUp className="h-6 w-6 text-indigo-300" />
+                  <div className="h-12 w-12 rounded-2xl bg-emerald-500/25 border border-emerald-400/35 flex items-center justify-center shrink-0 group-hover:scale-105 transition">
+                    <Camera className="h-6 w-6 text-emerald-300" />
                   </div>
                   <div>
                     <div className="text-sm sm:text-base font-semibold text-white">
-                      Carica un File PDF già pronto
+                      Scatta Foto Subito
                     </div>
-                    <div className="text-xs text-slate-400 mt-1 leading-relaxed">
-                      Hai scaricato una <strong>busta paga</strong>, degli <strong>esami del sangue</strong> o una <strong>fattura</strong> in PDF? Caricalo qui: lo rinomina e lo archivia nella cartella esatta.
+                    <div className="text-xs text-slate-300 mt-0.5 leading-relaxed">
+                      Apre subito la fotocamera per <strong>scontrini</strong> e <strong>documenti cartacei</strong>: ritaglio automatico + OCR 100% locale.
                     </div>
                   </div>
                 </div>
               </button>
+
+              {/* Griglia 2 bottoni: Galleria Foto & Carica PDF */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => galleryInputRef.current?.click()}
+                  className="rounded-2xl border border-white/10 bg-white/[0.04] hover:bg-white/[0.08] p-4 text-left transition cursor-pointer group"
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="h-10 w-10 rounded-xl bg-teal-500/15 border border-teal-400/25 flex items-center justify-center shrink-0 group-hover:scale-105 transition">
+                      <Image className="h-5 w-5 text-teal-300" />
+                    </div>
+                    <div>
+                      <div className="text-sm font-semibold text-white">Galleria / Multipagina</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        Scegli una o più foto già scattate
+                      </div>
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => pdfInputRef.current?.click()}
+                  className="rounded-2xl border border-white/10 bg-white/[0.04] hover:bg-white/[0.08] p-4 text-left transition cursor-pointer group"
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="h-10 w-10 rounded-xl bg-indigo-500/15 border border-indigo-400/25 flex items-center justify-center shrink-0 group-hover:scale-105 transition">
+                      <FileUp className="h-5 w-5 text-indigo-300" />
+                    </div>
+                    <div>
+                      <div className="text-sm font-semibold text-white">Carica PDF</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        Rileva se è già digitale (zero OCR)
+                      </div>
+                    </div>
+                  </div>
+                </button>
+              </div>
             </div>
           )}
 
-          {/* STEP 2: RITAGLIO PROSPETTICO 4 ANGOLI & FILTRO NITIDO ("CAMSCANNER") */}
+          {/* STEP 2: RITAGLIO PROSPETTICO 4 ANGOLI & FILTRO NITIDO (MODALITÀ MANUALE) */}
           {stage === 'crop' && activePage && (
             <div className="space-y-4">
-              {/* Switch Ritaglia Bordi vs Anteprima Scanner */}
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="inline-flex rounded-xl border border-white/10 bg-slate-950 p-1">
                   <button
@@ -463,12 +823,11 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                 </div>
               </div>
 
-              {/* Area Immagine Interattiva */}
               <div className="rounded-2xl bg-slate-950 border border-white/10 p-3 flex justify-center items-center min-h-[280px]">
                 {viewMode === 'corners' ? (
                   <div
                     ref={cropBoxRef}
-                    onPointerMove={e => {
+                    onPointerMove={(e) => {
                       if (draggingCorner !== null) {
                         e.preventDefault();
                         handlePointerMoveCorner(e.clientX, e.clientY);
@@ -483,25 +842,23 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                       className="max-h-[52dvh] w-auto rounded-lg block pointer-events-none"
                     />
 
-                    {/* Poligono SVG di ritaglio */}
                     <svg
                       viewBox="0 0 100 100"
                       preserveAspectRatio="none"
                       className="absolute inset-0 w-full h-full pointer-events-none"
                     >
                       <polygon
-                        points={activePage.corners.map(c => `${c.x * 100},${c.y * 100}`).join(' ')}
+                        points={activePage.corners.map((c) => `${c.x * 100},${c.y * 100}`).join(' ')}
                         fill="rgba(16, 185, 129, 0.16)"
                         stroke="#34d399"
                         strokeWidth="0.9"
                       />
                     </svg>
 
-                    {/* 4 Maniglie Angoli Trascinabili col dito o mouse */}
                     {activePage.corners.map((pt, cIdx) => (
                       <div
                         key={cIdx}
-                        onPointerDown={e => {
+                        onPointerDown={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
                           (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -526,7 +883,6 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                 )}
               </div>
 
-              {/* Scelta Filtro Scanner */}
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-1.5">
                   {(
@@ -535,16 +891,16 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                       ['bw', '🖤 B/N Scontrino'],
                       ['color', '🎨 Foto Colore'],
                     ] as [ScanFilterMode, string][]
-                  ).map(([mode, label]) => (
+                  ).map(([fMode, label]) => (
                     <button
-                      key={mode}
+                      key={fMode}
                       type="button"
                       onClick={() => {
-                        updateActiveFilter(mode);
+                        updateActiveFilter(fMode);
                         setViewMode('preview');
                       }}
                       className={`rounded-xl px-3 py-1.5 text-xs font-medium border transition cursor-pointer ${
-                        activePage.filter === mode
+                        activePage.filter === fMode
                           ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
                           : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white'
                       }`}
@@ -554,7 +910,6 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                   ))}
                 </div>
 
-                {/* Paginazione Multipagina */}
                 <div className="flex items-center gap-1.5">
                   {pages.map((p, idx) => (
                     <button
@@ -577,7 +932,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                     accept="image/*"
                     multiple
                     className="hidden"
-                    onChange={e => {
+                    onChange={(e) => {
                       if (e.target.files?.length) void appendImageFiles(e.target.files);
                       e.target.value = '';
                     }}
@@ -594,36 +949,103 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
 
               <button
                 type="button"
-                onClick={buildPdfAndAnalyze}
+                onClick={() => void processImageDraftsLocally(pages, origFileName)}
                 className="w-full rounded-2xl bg-gradient-to-r from-emerald-500 to-indigo-500 hover:from-emerald-400 hover:to-indigo-400 py-3.5 text-sm font-semibold text-white shadow-lg flex items-center justify-center gap-2 transition cursor-pointer"
               >
                 <Sparkles className="h-4 w-4" />
-                Crea PDF ({pages.length} {pages.length === 1 ? 'pagina' : 'pagine'}) e Leggi Dati →
+                Crea PDF ({pages.length} {pages.length === 1 ? 'pagina' : 'pagine'}) e Analizza in Locale →
               </button>
             </div>
           )}
 
-          {/* STEP 2.5: CARICAMENTO OCR IN CORSO */}
+          {/* STEP 2.5: ANALISI LOCALE IN CORSO */}
           {stage === 'analyzing' && (
-            <div className="py-14 flex flex-col items-center justify-center text-center space-y-3">
-              <div className="h-14 w-14 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center">
-                <Loader2 className="h-7 w-7 animate-spin text-indigo-400" />
+            <div className="py-12 flex flex-col items-center justify-center text-center space-y-4">
+              <div className="h-14 w-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center">
+                <Loader2 className="h-7 w-7 animate-spin text-emerald-400" />
               </div>
-              <div className="text-sm font-semibold text-white">
-                Lettura OCR privata e controllo Excel Finanze in corso...
+              <div className="space-y-1">
+                <div className="text-sm font-semibold text-white">{progressLabel}</div>
+                <p className="text-xs text-slate-400 max-w-sm">
+                  Tutta la lettura avviene nella RAM del tuo dispositivo. Il testo non lascia mai il browser.
+                </p>
               </div>
-              <p className="text-xs text-slate-400 max-w-sm">
-                Il PDF ({pdfSizeKB} KB) viene analizzato direttamente nel tuo Google Drive personale senza cedere dati a terzi.
-              </p>
+              <div className="w-full max-w-xs h-1.5 rounded-full bg-white/10 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-indigo-400 transition-all duration-300"
+                  style={{ width: `${Math.max(8, Math.min(100, progressPct))}%` }}
+                />
+              </div>
             </div>
           )}
 
-          {/* STEP 3: CONFERMA INTELLIGENTE (CARTELLA + NOME + CONTANTI EXCEL) */}
+          {/* STEP 3 (AUTO DONE): ARCHIVIAZIONE RAPIDA COMPLETATA */}
+          {stage === 'done' && autoDoneInfo && (
+            <div className="py-4 space-y-5">
+              <div className="rounded-2xl border border-emerald-500/35 bg-emerald-950/30 p-5 text-center space-y-3">
+                <div className="mx-auto h-12 w-12 rounded-2xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center">
+                  <CheckCircle2 className="h-6 w-6 text-emerald-300" />
+                </div>
+                <div>
+                  <div className="mb-2">
+                    <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${srcBadge.tone}`}>
+                      <FileCheck2 className="h-3 w-3" /> {srcBadge.label}
+                    </span>
+                  </div>
+                  <h4 className="text-base font-semibold text-white">Archiviato in automatico!</h4>
+                  <p className="text-xs text-emerald-200/90 mt-1 font-mono break-all">
+                    {autoDoneInfo.fileName}
+                  </p>
+                  <p className="text-xs text-slate-300 mt-1.5">{autoDoneInfo.message}</p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <button
+                  type="button"
+                  onClick={resetForNextScan}
+                  className="sm:col-span-2 rounded-2xl bg-gradient-to-r from-emerald-500 to-indigo-500 hover:from-emerald-400 hover:to-indigo-400 py-3 text-sm font-semibold text-white shadow-lg flex items-center justify-center gap-2 transition cursor-pointer"
+                >
+                  <Camera className="h-4 w-4" /> Scansiona un altro
+                </button>
+                <button
+                  type="button"
+                  disabled={undoingAuto}
+                  onClick={handleUndoAutoCommit}
+                  className="rounded-2xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 py-3 text-xs font-semibold text-rose-200 flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                >
+                  {undoingAuto ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RotateCcw className="h-3.5 w-3.5" />
+                  )}
+                  Annulla
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => onCompleted(autoDoneInfo.state, autoDoneInfo.message)}
+                className="w-full rounded-xl border border-white/10 bg-white/[0.04] hover:bg-white/[0.08] py-2.5 text-xs font-medium text-slate-300 transition cursor-pointer"
+              >
+                Chiudi e torna alla Dashboard
+              </button>
+            </div>
+          )}
+
+          {/* STEP 3 (MANUALE O SMART FALLBACK): CONFERMA INTELLIGENTE */}
           {stage === 'confirm' && analysis && (
             <form onSubmit={handleCommit} className="space-y-4">
-              {/* Banner Esito Analisi + Check Duplicati */}
+              {smartFallbackReason && (
+                <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-100 flex items-start gap-2.5">
+                  <Zap className="h-4 w-4 shrink-0 text-amber-300 mt-0.5" />
+                  <span>{smartFallbackReason}</span>
+                </div>
+              )}
+
+              {/* Banner Esito Analisi + Badge Sorgente (Digitale vs OCR Locale) */}
               <div
-                className={`rounded-2xl border p-4 space-y-1.5 ${
+                className={`rounded-2xl border p-4 space-y-2 ${
                   analysis.duplicateFound
                     ? 'border-emerald-500/35 bg-emerald-950/30'
                     : editAddToExcel
@@ -632,17 +1054,47 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                 }`}
               >
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-0.5 text-xs font-semibold text-white">
-                    <FileText className="h-3.5 w-3.5 text-emerald-400" />
-                    {analysis.docKindLabel} · PDF {pdfSizeKB} KB
-                  </span>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-0.5 text-xs font-semibold text-white">
+                      <FileText className="h-3.5 w-3.5 text-emerald-400" />
+                      {analysis.docKindLabel} · PDF {pdfSizeKB} KB
+                    </span>
+                    <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${srcBadge.tone}`}>
+                      <Lock className="h-3 w-3" /> {srcBadge.label}
+                    </span>
+                  </div>
+
                   {analysis.paymentMethod !== 'SCONOSCIUTO' && (
                     <span className="text-[11px] font-medium text-slate-300">
-                      Metodo rilevato: <strong>{analysis.paymentMethod}</strong>
+                      Metodo: <strong>{analysis.paymentMethod}</strong>
                     </span>
                   )}
                 </div>
                 <p className="text-xs text-slate-200 leading-relaxed">{analysis.advice}</p>
+
+                {/* Fallback opzionale su OCR Drive solo se l'utente lo clicca (mai su PDF già digitali) */}
+                {analysis.sourceType !== 'digital_pdf' && analysis.sourceType !== 'cloud_ocr' && (
+                  <div className="pt-1 flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-[11px] text-slate-400">
+                      {analysis.lowTextQuality
+                        ? 'Testo poco nitido sull’OCR locale?'
+                        : 'Vuoi una seconda lettura su testo difficile?'}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={retryingCloudOcr}
+                      onClick={handleOptionalCloudOcrRetry}
+                      className="rounded-lg border border-indigo-400/30 bg-indigo-500/15 hover:bg-indigo-500/25 px-2.5 py-1 text-[11px] font-medium text-indigo-200 inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                    >
+                      {retryingCloudOcr ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Cloud className="h-3 w-3" />
+                      )}
+                      Riprova con OCR privato Drive
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Campi File & Destinazione Drive */}
@@ -654,7 +1106,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                   <input
                     required
                     value={editFileName}
-                    onChange={e => setEditFileName(e.target.value)}
+                    onChange={(e) => setEditFileName(e.target.value)}
                     className="w-full rounded-xl border border-white/12 bg-slate-950 px-3.5 py-2.5 text-xs sm:text-sm font-mono text-emerald-300 focus:border-indigo-500 focus:outline-none"
                   />
                 </div>
@@ -666,13 +1118,13 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                     </label>
                     <select
                       value={editFolder}
-                      onChange={e => setEditFolder(e.target.value)}
+                      onChange={(e) => setEditFolder(e.target.value)}
                       className="w-full rounded-xl border border-white/12 bg-slate-950 px-3 py-2.5 text-xs sm:text-sm text-white focus:border-indigo-500 focus:outline-none"
                     >
                       {!foldersList.includes(editFolder) && editFolder && (
                         <option value={editFolder}>{editFolder}</option>
                       )}
-                      {foldersList.map(f => (
+                      {foldersList.map((f) => (
                         <option key={f} value={f}>
                           {f}
                         </option>
@@ -686,7 +1138,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                       type="date"
                       required
                       value={editDate}
-                      onChange={e => setEditDate(e.target.value)}
+                      onChange={(e) => setEditDate(e.target.value)}
                       className="w-full rounded-xl border border-white/12 bg-slate-950 px-3 py-2.5 text-xs sm:text-sm text-white focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
@@ -712,7 +1164,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                     type="button"
                     role="switch"
                     aria-checked={editAddToExcel}
-                    onClick={() => setEditAddToExcel(v => !v)}
+                    onClick={() => setEditAddToExcel((v) => !v)}
                     className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
                       editAddToExcel ? 'bg-amber-500' : 'bg-slate-700'
                     }`}
@@ -732,7 +1184,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                       <input
                         required
                         value={editMerchant}
-                        onChange={e => setEditMerchant(e.target.value)}
+                        onChange={(e) => setEditMerchant(e.target.value)}
                         className="w-full rounded-xl border border-white/12 bg-slate-900 px-3 py-2 text-xs text-white"
                       />
                     </div>
@@ -742,7 +1194,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                       <div className="flex gap-1.5">
                         <button
                           type="button"
-                          onClick={() => setEditIsIncome(v => !v)}
+                          onClick={() => setEditIsIncome((v) => !v)}
                           className={`rounded-xl px-2.5 py-2 text-xs font-bold border cursor-pointer ${
                             editIsIncome
                               ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
@@ -756,7 +1208,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                           inputMode="decimal"
                           placeholder="0.00"
                           value={editAmount}
-                          onChange={e => setEditAmount(e.target.value)}
+                          onChange={(e) => setEditAmount(e.target.value)}
                           className="w-full rounded-xl border border-white/12 bg-slate-900 px-3 py-2 text-xs text-white font-semibold"
                         />
                       </div>
@@ -766,11 +1218,11 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                       <label className="block text-xs text-slate-400 mb-1">Categoria Excel</label>
                       <select
                         value={editCategory}
-                        onChange={e => setEditCategory(e.target.value)}
+                        onChange={(e) => setEditCategory(e.target.value)}
                         disabled={editIsIncome}
                         className="w-full rounded-xl border border-white/12 bg-slate-900 px-3 py-2 text-xs text-white disabled:opacity-50"
                       >
-                        {categoriesList.map(c => (
+                        {categoriesList.map((c) => (
                           <option key={c} value={c}>
                             {c}
                           </option>
@@ -784,7 +1236,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
               {analysis.ocrPreview && (
                 <details className="text-[11px] text-slate-500">
                   <summary className="cursor-pointer hover:text-slate-300">
-                    Mostra estratto testo letto dall&apos;OCR
+                    Mostra estratto testo letto in locale
                   </summary>
                   <p className="mt-1.5 rounded-xl bg-slate-950 p-2.5 font-mono text-slate-400 leading-relaxed">
                     {analysis.ocrPreview}
@@ -798,27 +1250,26 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                     type="button"
                     disabled={submitting}
                     onClick={() => setStage('crop')}
-                    className="rounded-xl border border-white/12 bg-white/[0.04] hover:bg-white/[0.08] px-4 py-3 text-xs font-medium text-slate-300 transition cursor-pointer"
+                    className="rounded-2xl border border-white/12 bg-white/[0.04] hover:bg-white/[0.08] px-4 py-3 text-xs font-medium text-slate-300 transition cursor-pointer"
                   >
-                    ← Ritaglia
+                    ← Ritaglio
                   </button>
                 )}
 
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="flex-1 rounded-2xl bg-gradient-to-r from-emerald-500 to-indigo-500 hover:from-emerald-400 hover:to-indigo-400 disabled:opacity-60 py-3 px-4 text-xs sm:text-sm font-semibold text-white shadow-lg flex items-center justify-center gap-2 transition cursor-pointer"
+                  className="flex-1 rounded-2xl bg-gradient-to-r from-emerald-500 to-indigo-500 hover:from-emerald-400 hover:to-indigo-400 disabled:opacity-60 py-3 text-sm font-semibold text-white shadow-lg flex items-center justify-center gap-2 transition cursor-pointer"
                 >
                   {submitting ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" /> Archiviazione su Drive...
+                    </>
                   ) : (
-                    <CheckCircle2 className="h-4 w-4" />
+                    <>
+                      <Check className="h-4 w-4" /> Conferma e Archivia su Drive
+                    </>
                   )}
-                  {submitting
-                    ? 'Archiviazione in corso...'
-                    : editAddToExcel
-                    ? 'Conferma: Salva PDF su Drive + Registra in Excel'
-                    : 'Conferma: Archivia PDF su Google Drive'}
                 </button>
               </div>
             </form>

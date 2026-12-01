@@ -307,6 +307,29 @@ export async function registerNewAgentRemote(
   return { state: res.state };
 }
 
+export async function checkScanDuplicateRemote(
+  creds: HubCredentials,
+  docDate: string,
+  amount: number,
+  isIncome: boolean
+): Promise<{ d: string; a: number; m: string } | null> {
+  if (!amount || amount <= 0) return null;
+  try {
+    const res = await callHubApi<{
+      ok: true;
+      duplicateFound: { d: string; a: number; m: string } | null;
+    }>(creds, {
+      action: 'check_scan_duplicate',
+      docDate,
+      amount: Math.abs(amount),
+      isIncome,
+    });
+    return res.duplicateFound || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function analyzeScanRemote(
   creds: HubCredentials,
   pdfBase64: string,

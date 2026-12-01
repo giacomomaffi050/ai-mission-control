@@ -62,6 +62,8 @@ export interface HubCredentials {
   masterKey: string;
 }
 
+export type ScanSourceType = 'digital_pdf' | 'local_ocr_pdf' | 'local_ocr_photo' | 'cloud_ocr';
+
 export interface ScanAnalysisResult {
   docKind: 'scontrino' | 'busta_paga' | 'salute' | 'documento' | 'altro';
   docKindLabel: string;
@@ -77,6 +79,9 @@ export interface ScanAnalysisResult {
   duplicateFound: { d: string; a: number; m: string } | null;
   advice: string;
   ocrPreview: string;
+  sourceType?: ScanSourceType;
+  confident?: boolean;
+  lowTextQuality?: boolean;
 }
 
 export interface AnalyzeScanResponse {
@@ -96,4 +101,6 @@ export interface CommitScanPayload {
   isIncome: boolean;
   addToExcel: boolean;
   excelCategory: string;
+  sourceType?: ScanSourceType;
+  autoCheckDuplicate?: boolean;
 }

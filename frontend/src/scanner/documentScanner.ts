@@ -334,8 +334,8 @@ export function warpAndEnhanceDocument(
   let outW = Math.max(64, Math.round(Math.max(topW, botW)));
   let outH = Math.max(64, Math.round(Math.max(leftH, rightH)));
 
-  // Limite nitido anti-memoria per PDF veloci (~1850px lato lungo = ~220 DPI reali)
-  const maxOut = 1850;
+  // Limite nitido anti-memoria per PDF veloci (~1550px lato lungo = ~200 DPI reali, ~40% più leggero)
+  const maxOut = 1550;
   if (Math.max(outW, outH) > maxOut) {
     const s = maxOut / Math.max(outW, outH);
     outW = Math.round(outW * s);
@@ -458,7 +458,7 @@ export function warpAndEnhanceDocument(
 
   outCtx.putImageData(outImg, 0, 0);
   return {
-    dataUrl: outCanvas.toDataURL('image/jpeg', 0.86),
+    dataUrl: outCanvas.toDataURL('image/jpeg', 0.82),
     width: outW,
     height: outH,
   };
