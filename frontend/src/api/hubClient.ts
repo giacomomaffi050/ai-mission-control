@@ -255,9 +255,27 @@ export async function runAgentNowRemote(
   creds: HubCredentials,
   agentId: string
 ): Promise<{ message: string; queued?: boolean; state: HubState }> {
+  let psuIp = '';
+  const psuUa = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  if (agentId === 'intesa_xme_cloud') {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 2200);
+      const ipResp = await fetch('https://api.ipify.org?format=json', { signal: ctrl.signal });
+      clearTimeout(timer);
+      if (ipResp.ok) {
+        const ipData = (await ipResp.json()) as { ip?: string };
+        psuIp = (ipData.ip || '').trim();
+      }
+    } catch {
+      // Fallback silenzioso se ipify non risponde entro 2.2s
+    }
+  }
   const res = await callHubApi<{ ok: true; message: string; queued?: boolean; state: HubState }>(creds, {
     action: 'run_now',
     agentId,
+    psuIp,
+    psuUa,
   });
   saveCachedHubState(res.state);
   return { message: res.message, queued: res.queued, state: res.state };
