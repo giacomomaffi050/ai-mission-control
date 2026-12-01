@@ -44,14 +44,21 @@ export interface HybridProcessResult {
 
 export interface HybridEscalationOptions {
   strictLocalOnly?: boolean;
+  syncFinanceExcel?: boolean;
   rawText?: string;
 }
 
-export function evaluateAnalysisConfidence(a: ScanAnalysisResult): boolean {
+export function evaluateAnalysisConfidence(
+  a: ScanAnalysisResult,
+  syncFinanceExcel = false
+): boolean {
   if (a.docKind === 'busta_paga' || a.docKind === 'salute' || a.docKind === 'documento') {
     return true;
   }
   if (a.docKind === 'scontrino') {
+    // Se il collegamento Excel Finanze è spento, lo scanner archivia solo il PDF:
+    // uno scontrino riconosciuto è già pronto senza bloccarsi su importo o contanti/carta!
+    if (!syncFinanceExcel) return true;
     return (
       a.amount > 0 &&
       (a.paymentMethod === 'CONTANTI' ||
@@ -113,10 +120,8 @@ export async function runHybridEscalationIfNeeded(
   availableFolders: string[];
   availableCategories: string[];
 }> {
-  const localConfident =
-    typeof localAnalysis.confident === 'boolean'
-      ? localAnalysis.confident
-      : evaluateAnalysisConfidence(localAnalysis);
+  const syncExcel = Boolean(options.syncFinanceExcel);
+  const localConfident = evaluateAnalysisConfidence(localAnalysis, syncExcel);
 
   const sensitiveBlocked =
     Boolean(options.strictLocalOnly) ||
@@ -125,7 +130,11 @@ export async function runHybridEscalationIfNeeded(
 
   if (localConfident || localAnalysis.sourceType === 'digital_pdf' || sensitiveBlocked) {
     return {
-      analysis: { ...localAnalysis, confident: localConfident },
+      analysis: {
+        ...localAnalysis,
+        confident: localConfident,
+        shouldAddToExcel: syncExcel ? localAnalysis.shouldAddToExcel : false,
+      },
       escalatedToDriveOcr: false,
       privacyShieldBlocked: !localConfident && sensitiveBlocked,
       availableFolders: SCANNER_TARGET_FOLDERS,
@@ -136,12 +145,13 @@ export async function runHybridEscalationIfNeeded(
   onProgress?.('Verifica approfondita con OCR privato Drive...', 0.88);
   try {
     const cloudRes = await analyzeScanRemote(creds, pdfBase64, origFileName);
-    const cloudConfident = evaluateAnalysisConfidence(cloudRes.analysis);
+    const cloudConfident = evaluateAnalysisConfidence(cloudRes.analysis, syncExcel);
     return {
       analysis: {
         ...cloudRes.analysis,
         sourceType: 'cloud_ocr',
         confident: cloudConfident,
+        shouldAddToExcel: syncExcel ? cloudRes.analysis.shouldAddToExcel : false,
         lowTextQuality: false,
       },
       escalatedToDriveOcr: true,
@@ -171,7 +181,7 @@ export async function processSingleFileHybrid(
   creds: HubCredentials,
   file: File,
   onProgress?: LocalProgressCallback,
-  options: { strictLocalOnly?: boolean } = {}
+  options: { strictLocalOnly?: boolean; syncFinanceExcel?: boolean } = {}
 ): Promise<HybridProcessResult> {
   const isPdf =
     file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
@@ -200,7 +210,11 @@ export async function processSingleFileHybrid(
       pdfBase64,
       file.name,
       onProgress,
-      { strictLocalOnly: options.strictLocalOnly, rawText: extracted.text }
+      {
+        strictLocalOnly: options.strictLocalOnly,
+        syncFinanceExcel: options.syncFinanceExcel,
+        rawText: extracted.text,
+      }
     );
 
     return {
@@ -236,7 +250,11 @@ export async function processSingleFileHybrid(
     pdfBase64,
     origFileName,
     onProgress,
-    { strictLocalOnly: options.strictLocalOnly, rawText: ocrRes.text }
+    {
+      strictLocalOnly: options.strictLocalOnly,
+      syncFinanceExcel: options.syncFinanceExcel,
+      rawText: ocrRes.text,
+    }
   );
 
   return {

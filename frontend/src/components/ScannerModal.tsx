@@ -20,6 +20,7 @@ import {
   RotateCw,
   ShieldCheck,
   Trash2,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -96,6 +97,7 @@ type ModalStage = 'pick' | 'crop' | 'analyzing' | 'confirm' | 'done' | 'batch';
 
 const MODE_STORAGE_KEY = 'ai_mission_control_scanner_mode_v1';
 const STRICT_LOCAL_KEY = 'ai_mission_control_scanner_strict_local_v1';
+const SYNC_EXCEL_KEY = 'ai_mission_control_scanner_sync_excel_v1';
 
 function loadSavedMode(): ScannerMode {
   try {
@@ -108,6 +110,14 @@ function loadSavedMode(): ScannerMode {
 function loadStrictLocal(): boolean {
   try {
     return localStorage.getItem(STRICT_LOCAL_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function loadSyncExcel(): boolean {
+  try {
+    return localStorage.getItem(SYNC_EXCEL_KEY) === '1';
   } catch {
     return false;
   }
@@ -133,6 +143,7 @@ function shortSourceLabel(sourceType?: ScanSourceType): { text: string; color: s
 export default function ScannerModal({ creds, onClose, onCompleted }: ScannerModalProps) {
   const [mode, setMode] = useState<ScannerMode>(() => loadSavedMode());
   const [strictLocalOnly, setStrictLocalOnly] = useState<boolean>(() => loadStrictLocal());
+  const [syncFinanceExcel, setSyncFinanceExcel] = useState<boolean>(() => loadSyncExcel());
   const [stage, setStage] = useState<ModalStage>('pick');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -207,6 +218,18 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
     });
   };
 
+  const toggleSyncFinanceExcel = () => {
+    setSyncFinanceExcel((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SYNC_EXCEL_KEY, next ? '1' : '0');
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+  };
+
   const resetForNextScan = () => {
     setPages([]);
     setActiveIdx(0);
@@ -250,7 +273,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
     setEditMerchant(a.merchant);
     setEditAmount(a.amount > 0 ? a.amount.toFixed(2).replace('.', ',') : '');
     setEditIsIncome(a.isIncome);
-    setEditAddToExcel(a.shouldAddToExcel);
+    setEditAddToExcel(syncFinanceExcel ? a.shouldAddToExcel : false);
     setEditCategory(a.excelCategory || (availCats?.[0] ?? EXCEL_EXPENSE_CATEGORIES[0]));
   };
 
@@ -274,7 +297,10 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
         merchant: hybridAnalysis.merchant,
         amount: Math.abs(hybridAnalysis.amount || 0),
         isIncome: hybridAnalysis.isIncome,
-        addToExcel: hybridAnalysis.shouldAddToExcel && Math.abs(hybridAnalysis.amount || 0) > 0,
+        addToExcel:
+          syncFinanceExcel &&
+          hybridAnalysis.shouldAddToExcel &&
+          Math.abs(hybridAnalysis.amount || 0) > 0,
         excelCategory: hybridAnalysis.excelCategory,
         sourceType: hybridAnalysis.sourceType,
         autoCheckDuplicate: true,
@@ -292,7 +318,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
     }
 
     let enriched = { ...hybridAnalysis };
-    if (enriched.amount > 0 && enriched.sourceType !== 'cloud_ocr') {
+    if (syncFinanceExcel && enriched.amount > 0 && enriched.sourceType !== 'cloud_ocr') {
       setProgressLabel('Controllo anti-duplicati...');
       setProgressPct(93);
       const dup = await checkScanDuplicateRemote(
@@ -359,7 +385,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
           (lbl) => {
             setBatchState((prev) => (prev ? { ...prev, currentStepLabel: lbl } : prev));
           },
-          { strictLocalOnly }
+          { strictLocalOnly, syncFinanceExcel }
         );
 
         if (res.analysis.confident) {
@@ -376,7 +402,9 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
             amount: Math.abs(res.analysis.amount || 0),
             isIncome: res.analysis.isIncome,
             addToExcel:
-              res.analysis.shouldAddToExcel && Math.abs(res.analysis.amount || 0) > 0,
+              syncFinanceExcel &&
+              res.analysis.shouldAddToExcel &&
+              Math.abs(res.analysis.amount || 0) > 0,
             excelCategory: res.analysis.excelCategory,
             sourceType: res.analysis.sourceType,
             autoCheckDuplicate: true,
@@ -469,7 +497,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
           setProgressLabel(lbl);
           if (typeof p01 === 'number') setProgressPct(Math.round(p01 * 100));
         },
-        { strictLocalOnly, rawText: ocrRes.text }
+        { strictLocalOnly, syncFinanceExcel, rawText: ocrRes.text }
       );
 
       await finalizeHybridAnalysis(
@@ -584,7 +612,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
           setProgressLabel(lbl);
           if (typeof p01 === 'number') setProgressPct(Math.round(p01 * 100));
         },
-        { strictLocalOnly, rawText: extracted.text }
+        { strictLocalOnly, syncFinanceExcel, rawText: extracted.text }
       );
 
       await finalizeHybridAnalysis(
@@ -1016,36 +1044,69 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                 </button>
               </div>
 
-              {/* Interruttore Privacy "Solo Locale" stile Impostazioni iOS */}
-              <div className="rounded-[12px] bg-[#2c2c2e] px-4 py-3 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="h-8 w-8 rounded-lg bg-[#30d158]/15 flex items-center justify-center text-[#30d158] shrink-0">
-                    <ShieldCheck className="h-4 w-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-[14px] font-medium text-white">Solo Locale (No OCR Drive)</div>
-                    <div className="text-[11px] text-[#8e8e93] leading-snug">
-                      {strictLocalOnly
-                        ? 'Attivo: zero chiamate OCR verso Drive, 100% sul dispositivo.'
-                        : 'Ibrido: usa OCR Drive solo se una foto è illeggibile (mai su dati sensibili).'}
+              {/* Impostazioni Rapide stile iOS (Excel Finanze + Solo Locale) */}
+              <div className="rounded-[12px] bg-[#2c2c2e] overflow-hidden divide-y divide-white/[0.08]">
+                <div className="px-4 py-3 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="h-8 w-8 rounded-lg bg-[#ff9f0a]/15 flex items-center justify-center text-[#ff9f0a] shrink-0">
+                      <Wallet className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[14px] font-medium text-white">Collega a Excel Finanze</div>
+                      <div className="text-[11px] text-[#8e8e93] leading-snug">
+                        {syncFinanceExcel
+                          ? 'Attivo: registra scontrini in contanti anche su Excel.'
+                          : 'Spento: ponte puro verso Drive (solo archivio PDF).'}
+                      </div>
                     </div>
                   </div>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={strictLocalOnly}
-                  onClick={toggleStrictLocal}
-                  className={`relative inline-flex h-[31px] w-[51px] shrink-0 cursor-pointer rounded-full p-[2px] transition-colors ${
-                    strictLocalOnly ? 'bg-[#30d158]' : 'bg-[#39393d]'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-[27px] w-[27px] transform rounded-full bg-white shadow transition ${
-                      strictLocalOnly ? 'translate-x-5' : 'translate-x-0'
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={syncFinanceExcel}
+                    onClick={toggleSyncFinanceExcel}
+                    className={`relative inline-flex h-[31px] w-[51px] shrink-0 cursor-pointer rounded-full p-[2px] transition-colors ${
+                      syncFinanceExcel ? 'bg-[#30d158]' : 'bg-[#39393d]'
                     }`}
-                  />
-                </button>
+                  >
+                    <span
+                      className={`inline-block h-[27px] w-[27px] transform rounded-full bg-white shadow transition ${
+                        syncFinanceExcel ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="px-4 py-3 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="h-8 w-8 rounded-lg bg-[#30d158]/15 flex items-center justify-center text-[#30d158] shrink-0">
+                      <ShieldCheck className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[14px] font-medium text-white">Solo Locale (No OCR Drive)</div>
+                      <div className="text-[11px] text-[#8e8e93] leading-snug">
+                        {strictLocalOnly
+                          ? 'Attivo: zero chiamate OCR verso Drive, 100% sul dispositivo.'
+                          : 'Ibrido: usa OCR Drive solo se una foto è illeggibile (mai su dati sensibili).'}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={strictLocalOnly}
+                    onClick={toggleStrictLocal}
+                    className={`relative inline-flex h-[31px] w-[51px] shrink-0 cursor-pointer rounded-full p-[2px] transition-colors ${
+                      strictLocalOnly ? 'bg-[#30d158]' : 'bg-[#39393d]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-[27px] w-[27px] transform rounded-full bg-white shadow transition ${
+                        strictLocalOnly ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -1441,7 +1502,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                       <span className="shrink-0 text-[11px] font-medium px-2 py-0.5 rounded-full bg-[#30d158]/15 text-[#30d158]">
                         Contanti · € {parsedEditAmt.toFixed(2).replace('.', ',')}
                       </span>
-                    ) : analysis.docKind === 'scontrino' && parsedEditAmt <= 0 ? (
+                    ) : syncFinanceExcel && analysis.docKind === 'scontrino' && parsedEditAmt <= 0 ? (
                       <span className="shrink-0 text-[11px] font-medium px-2 py-0.5 rounded-full bg-[#ff9f0a]/15 text-[#ff9f0a]">
                         Verifica pagamento
                       </span>
@@ -1461,107 +1522,7 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                 </div>
               </div>
 
-              {/* Sezione Pagamento (Apple Segmented Control: Carta / Banca vs Contanti) */}
-              <div className="space-y-2">
-                <div className="px-1 text-[12px] font-medium uppercase tracking-wider text-[#8e8e93]">
-                  Pagamento
-                </div>
-                <div className="grid grid-cols-2 rounded-[10px] bg-white/[0.1] p-[2px] text-[13px] font-semibold">
-                  <button
-                    type="button"
-                    onClick={() => setEditAddToExcel(false)}
-                    className={`py-1.5 rounded-[8px] transition cursor-pointer ${
-                      !editAddToExcel
-                        ? 'bg-[#636366] text-white shadow'
-                        : 'text-[#aeaeb2] hover:text-white'
-                    }`}
-                  >
-                    Carta / Banca
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditAddToExcel(true);
-                      setTimeout(() => amountInputRef.current?.focus(), 60);
-                    }}
-                    className={`py-1.5 rounded-[8px] transition cursor-pointer ${
-                      editAddToExcel
-                        ? 'bg-[#636366] text-white shadow'
-                        : 'text-[#aeaeb2] hover:text-white'
-                    }`}
-                  >
-                    Contanti
-                  </button>
-                </div>
-
-                {editAddToExcel && (
-                  <div className="rounded-[12px] bg-[#2c2c2e] overflow-hidden divide-y divide-white/[0.08] mt-2">
-                    <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
-                      <label className="text-[15px] text-white shrink-0">Importo</label>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setEditIsIncome((v) => !v)}
-                          className={`px-2 py-0.5 rounded-md text-[12px] font-semibold cursor-pointer ${
-                            editIsIncome
-                              ? 'bg-[#30d158]/20 text-[#30d158]'
-                              : 'bg-[#ff453a]/20 text-[#ff453a]'
-                          }`}
-                        >
-                          {editIsIncome ? '+ Entrata' : '- Spesa'}
-                        </button>
-                        <div className="flex items-center gap-1">
-                          <span className="text-[15px] text-[#8e8e93]">€</span>
-                          <input
-                            ref={amountInputRef}
-                            required
-                            inputMode="decimal"
-                            placeholder="0,00"
-                            value={editAmount}
-                            onChange={(e) => setEditAmount(e.target.value)}
-                            className="w-24 bg-transparent text-right text-[16px] font-semibold text-white placeholder-[#636366] focus:outline-none"
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
-                      <label className="text-[15px] text-white shrink-0">Esercente</label>
-                      <input
-                        required
-                        value={editMerchant}
-                        onChange={(e) => setEditMerchant(e.target.value)}
-                        className="min-w-0 flex-1 bg-transparent text-right text-[15px] text-[#aeaeb2] focus:text-white focus:outline-none"
-                      />
-                    </div>
-
-                    {!editIsIncome && (
-                      <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
-                        <label className="text-[15px] text-white shrink-0">Categoria</label>
-                        <select
-                          value={editCategory}
-                          onChange={(e) => setEditCategory(e.target.value)}
-                          className="min-w-0 max-w-[200px] bg-transparent text-right text-[15px] text-[#0a84ff] focus:outline-none cursor-pointer"
-                        >
-                          {categoriesList.map((c) => (
-                            <option key={c} value={c} className="bg-[#2c2c2e] text-white">
-                              {c}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <p className="px-1 text-[12px] text-[#8e8e93] leading-snug">
-                  {editAddToExcel
-                    ? 'Aggiunge il movimento alle spese mensili su Excel senza toccare il saldo bancario.'
-                    : 'Archivia solo il PDF su Drive. I pagamenti elettronici arrivano già dal conto.'}
-                </p>
-              </div>
-
-              {/* Sezione Archiviazione (Lista Raggruppata iOS: Cartella + Data) */}
+              {/* Sezione Archiviazione (sempre in primo piano: Cartella + Data) */}
               <div className="space-y-2">
                 <div className="px-1 text-[12px] font-medium uppercase tracking-wider text-[#8e8e93]">
                   Archiviazione
@@ -1599,6 +1560,136 @@ export default function ScannerModal({ creds, onClose, onCompleted }: ScannerMod
                   </div>
                 </div>
               </div>
+
+              {/* Sezione Finanze Adattiva:
+                  - Su Scontrini/Buste Paga con sync attivo -> Segmented Control Carta/Contanti
+                  - Su tutti gli altri documenti (o sync spento) -> singolo toggle discreto spento */}
+              {syncFinanceExcel &&
+              (analysis.docKind === 'scontrino' || analysis.docKind === 'busta_paga') ? (
+                <div className="space-y-2">
+                  <div className="px-1 text-[12px] font-medium uppercase tracking-wider text-[#8e8e93]">
+                    Pagamento · Excel Finanze
+                  </div>
+                  <div className="grid grid-cols-2 rounded-[10px] bg-white/[0.1] p-[2px] text-[13px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setEditAddToExcel(false)}
+                      className={`py-1.5 rounded-[8px] transition cursor-pointer ${
+                        !editAddToExcel
+                          ? 'bg-[#636366] text-white shadow'
+                          : 'text-[#aeaeb2] hover:text-white'
+                      }`}
+                    >
+                      Carta / Banca
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditAddToExcel(true);
+                        setTimeout(() => amountInputRef.current?.focus(), 60);
+                      }}
+                      className={`py-1.5 rounded-[8px] transition cursor-pointer ${
+                        editAddToExcel
+                          ? 'bg-[#636366] text-white shadow'
+                          : 'text-[#aeaeb2] hover:text-white'
+                      }`}
+                    >
+                      Contanti
+                    </button>
+                  </div>
+                  <p className="px-1 text-[12px] text-[#8e8e93] leading-snug">
+                    {editAddToExcel
+                      ? 'Aggiunge il movimento alle spese mensili su Excel senza toccare il saldo bancario.'
+                      : 'Archivia solo il PDF su Drive. I pagamenti elettronici arrivano già dal conto.'}
+                  </p>
+                </div>
+              ) : (
+                <div className="rounded-[12px] bg-[#2c2c2e] px-3.5 py-2.5 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Wallet className="h-4 w-4 text-[#ff9f0a] shrink-0" />
+                    <span className="text-[14px] text-white truncate">Registra in Excel Finanze</span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={editAddToExcel}
+                    onClick={() => {
+                      const next = !editAddToExcel;
+                      setEditAddToExcel(next);
+                      if (next) setTimeout(() => amountInputRef.current?.focus(), 60);
+                    }}
+                    className={`relative inline-flex h-[31px] w-[51px] shrink-0 cursor-pointer rounded-full p-[2px] transition-colors ${
+                      editAddToExcel ? 'bg-[#30d158]' : 'bg-[#39393d]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-[27px] w-[27px] transform rounded-full bg-white shadow transition ${
+                        editAddToExcel ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+              )}
+
+              {editAddToExcel && (
+                <div className="rounded-[12px] bg-[#2c2c2e] overflow-hidden divide-y divide-white/[0.08]">
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                    <label className="text-[15px] text-white shrink-0">Importo</label>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditIsIncome((v) => !v)}
+                        className={`px-2 py-0.5 rounded-md text-[12px] font-semibold cursor-pointer ${
+                          editIsIncome
+                            ? 'bg-[#30d158]/20 text-[#30d158]'
+                            : 'bg-[#ff453a]/20 text-[#ff453a]'
+                        }`}
+                      >
+                        {editIsIncome ? '+ Entrata' : '- Spesa'}
+                      </button>
+                      <div className="flex items-center gap-1">
+                        <span className="text-[15px] text-[#8e8e93]">€</span>
+                        <input
+                          ref={amountInputRef}
+                          required
+                          inputMode="decimal"
+                          placeholder="0,00"
+                          value={editAmount}
+                          onChange={(e) => setEditAmount(e.target.value)}
+                          className="w-24 bg-transparent text-right text-[16px] font-semibold text-white placeholder-[#636366] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                    <label className="text-[15px] text-white shrink-0">Esercente</label>
+                    <input
+                      required
+                      value={editMerchant}
+                      onChange={(e) => setEditMerchant(e.target.value)}
+                      className="min-w-0 flex-1 bg-transparent text-right text-[15px] text-[#aeaeb2] focus:text-white focus:outline-none"
+                    />
+                  </div>
+
+                  {!editIsIncome && (
+                    <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                      <label className="text-[15px] text-white shrink-0">Categoria</label>
+                      <select
+                        value={editCategory}
+                        onChange={(e) => setEditCategory(e.target.value)}
+                        className="min-w-0 max-w-[200px] bg-transparent text-right text-[15px] text-[#0a84ff] focus:outline-none cursor-pointer"
+                      >
+                        {categoriesList.map((c) => (
+                          <option key={c} value={c} className="bg-[#2c2c2e] text-white">
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Riga Espandibile "Dettagli file e lettura" (chiusa di default) */}
               <div className="rounded-[12px] bg-[#2c2c2e] overflow-hidden">
