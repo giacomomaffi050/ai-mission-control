@@ -55,6 +55,24 @@ import ScannerModal from './components/ScannerModal';
 type NavSection = 'today' | 'scanner' | 'activity' | 'system';
 type FilterTab = 'all' | 'cloud' | 'mac' | 'active';
 
+const AGENT_DISPLAY_OVERRIDES: Record<string, { name: string; subtitle: string }> = {
+  drive_ocr_cloud: {
+    name: 'Archibo',
+    subtitle: 'Legge, rinomina e ordina automaticamente i file su Google Drive',
+  },
+  mac_desktop_sync: {
+    name: 'Swipo',
+    subtitle: 'Pulisce la Scrivania del Mac e porta i file su Google Drive',
+  },
+};
+
+function applyAgentDisplayOverrides(list: AgentItem[]): AgentItem[] {
+  return list.map((a) => {
+    const ov = AGENT_DISPLAY_OVERRIDES[a.id];
+    return ov ? { ...a, name: ov.name, subtitle: ov.subtitle } : a;
+  });
+}
+
 function formatItalianDateTime(iso: string | null | undefined): string {
   if (!iso) return 'Mai eseguito';
   const d = new Date(iso);
@@ -482,7 +500,10 @@ export default function App() {
     setExpandedRuns((prev) => ({ ...prev, [runId]: !prev[runId] }));
   };
 
-  const agents = hubState?.agents || [];
+  const agents = useMemo(
+    () => applyAgentDisplayOverrides(hubState?.agents || []),
+    [hubState?.agents]
+  );
   const macOnline = isMacOnline(hubState?.macHeartbeatAt || null);
   const pendingMacQueue = hubState?.macQueue || [];
 
