@@ -46,6 +46,7 @@ import {
   parseCredentialsFromQrPayload,
   registerNewAgentRemote,
   runAgentNowRemote,
+  runCeoAuditRemote,
   saveStoredCredentials,
   toggleAgentRemote,
   undoLastOperationRemote,
@@ -153,6 +154,7 @@ export default function App() {
     }
   });
   const lastSeenRunIdsRef = useRef<Record<string, string>>({});
+  const lastCeoAlertStampRef = useRef<string>('');
 
   // Navigation (Google Health: Oggi · Scanner · Attività · Sistema)
   const [activeNav, setActiveNav] = useState<NavSection>('today');
@@ -182,12 +184,16 @@ export default function App() {
   const scanFrameRef = useRef<number | null>(null);
   const qrFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // New agent form
+  // Plug-and-Play New Agent Wizard
+  const [newAgentTemplate, setNewAgentTemplate] = useState<'mac' | 'cloud' | 'passive'>('mac');
   const [newAgentId, setNewAgentId] = useState('');
   const [newAgentName, setNewAgentName] = useState('');
   const [newAgentSub, setNewAgentSub] = useState('');
   const [newAgentSchedule, setNewAgentSchedule] = useState('Ogni giorno · 09:00');
-  const [newAgentCloud, setNewAgentCloud] = useState(true);
+  const [newAgentIntervalHours, setNewAgentIntervalHours] = useState<string>('24');
+  const [newAgentAutoRetry, setNewAgentAutoRetry] = useState<boolean>(true);
+  const [newAgentWebhookUrl, setNewAgentWebhookUrl] = useState<string>('');
+  const [copiedSdkSnippet, setCopiedSdkSnippet] = useState<boolean>(false);
 
   const notifyUser = useCallback(
     (title: string, text: string, kind: 'ok' | 'warn' | 'err' = 'ok') => {
@@ -413,6 +419,18 @@ export default function App() {
           }
           prevMap[ag.id] = latestRun.id;
         }
+        // Notifica CEO Supervisor se compare un nuovo avviso di attenzione
+        if (fresh.ceoReport?.overallStatus === 'attention' && fresh.ceoReport.lastAuditAt) {
+          if (
+            lastCeoAlertStampRef.current &&
+            lastCeoAlertStampRef.current !== fresh.ceoReport.lastAuditAt
+          ) {
+            notifyUser('CEO Supervisor', fresh.ceoReport.summary, 'warn');
+          }
+          lastCeoAlertStampRef.current = fresh.ceoReport.lastAuditAt;
+        } else if (fresh.ceoReport?.lastAuditAt && !lastCeoAlertStampRef.current) {
+          lastCeoAlertStampRef.current = fresh.ceoReport.lastAuditAt;
+        }
         setHubState(fresh);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -422,7 +440,7 @@ export default function App() {
         if (!silent) setLoading(false);
       }
     },
-    [creds, showToast]
+    [creds, notifyUser, showToast]
   );
 
   useEffect(() => {
@@ -550,28 +568,67 @@ export default function App() {
     }
   };
 
+  const handleRunCeoAudit = async () => {
+    if (!creds || busyAction._ceo) return;
+    setBusyAction((prev) => ({ ...prev, _ceo: 'audit' }));
+    try {
+      const res = await runCeoAuditRemote(creds);
+      setHubState(res.state);
+      const kind =
+        res.ceoReport.overallStatus === 'attention'
+          ? 'warn'
+          : 'ok';
+      notifyUser('CEO Supervisor', res.message, kind);
+    } catch (err) {
+      showToast(
+        `Errore audit CEO: ${err instanceof Error ? err.message : String(err)}`,
+        'err'
+      );
+    } finally {
+      setBusyAction((prev) => {
+        const copy = { ...prev };
+        delete copy._ceo;
+        return copy;
+      });
+    }
+  };
+
   const handleAddAgent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!creds || !newAgentId.trim() || !newAgentName.trim()) return;
     setBusyAction((prev) => ({ ...prev, _new: 'add' }));
+    const isMac = newAgentTemplate === 'mac';
+    const isWebhook = newAgentTemplate === 'cloud' && Boolean(newAgentWebhookUrl.trim());
+    const parsedHours = Number(newAgentIntervalHours);
+    const intervalHours =
+      Number.isFinite(parsedHours) && parsedHours > 0 ? Math.round(parsedHours) : null;
+
     try {
       const res = await registerNewAgentRemote(creds, {
         id: newAgentId.trim(),
         name: newAgentName.trim(),
-        subtitle: newAgentSub.trim() || 'Agente personalizzato',
-        platform: newAgentCloud ? 'custom' : 'macos_launchd',
-        platformBadge: newAgentCloud ? 'Cloud Agent' : 'Agente Mac',
-        runsWhenMacOff: newAgentCloud,
-        scheduleLabel: newAgentSchedule.trim(),
-        canRunNow: !newAgentCloud,
+        subtitle: newAgentSub.trim() || 'Agente AI Plug-and-Play supervisionato dal CEO',
+        platform: isMac ? 'macos_launchd' : 'custom',
+        platformBadge: isMac ? 'Agente Mac' : 'Cloud Agent',
+        runsWhenMacOff: !isMac,
+        scheduleLabel: newAgentSchedule.trim() || 'Automatico',
+        canRunNow: isMac || isWebhook,
         canUndo: false,
+        manifest: {
+          expectedIntervalHours: intervalHours,
+          maxRunningMinutes: 15,
+          autoRetry: newAgentAutoRetry,
+          dispatchType: isMac ? 'mac_queue' : isWebhook ? 'webhook' : 'passive',
+          webhookUrl: isWebhook ? newAgentWebhookUrl.trim() : '',
+        },
       });
       setHubState(res.state);
       setShowAddModal(false);
       setNewAgentId('');
       setNewAgentName('');
       setNewAgentSub('');
-      showToast('Nuovo agente registrato!', 'ok');
+      setNewAgentWebhookUrl('');
+      notifyUser('CEO Supervisor', 'Nuovo agente registrato sotto supervisione!', 'ok');
     } catch (err) {
       showToast(`Errore registrazione: ${err instanceof Error ? err.message : String(err)}`, 'err');
     } finally {
@@ -582,6 +639,39 @@ export default function App() {
       });
     }
   };
+
+  const sdkSnippetText = useMemo(() => {
+    const slug =
+      (newAgentId || 'mio_nuovo_agente')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, '_') || 'mio_nuovo_agente';
+    const displayName = (newAgentName || 'Mio Nuovo Agente').trim();
+    const hoursNum = Number(newAgentIntervalHours) > 0 ? Math.round(Number(newAgentIntervalHours)) : 24;
+    if (newAgentTemplate === 'mac') {
+      return `from hub_sdk import HubClient, AgentManifest
+
+hub = HubClient()
+hub.register_manifest(
+    AgentManifest(
+        id="${slug}",
+        name="${displayName}",
+        expected_interval_hours=${hoursNum},
+        auto_retry=${newAgentAutoRetry ? 'True' : 'False'},
+    ),
+    local_run_cmd=["/usr/bin/python3", "percorso/script.py"],
+)
+if hub.is_enabled("${slug}"):
+    # ... logica agente ...
+    hub.report_run("${slug}", "Operazione completata", status="success")`;
+    }
+    return `from hub_sdk import HubClient
+
+hub = HubClient()
+if hub.is_enabled("${slug}"):
+    # ... logica agente ...
+    hub.report_run("${slug}", "Operazione completata", status="success")`;
+  }, [newAgentId, newAgentName, newAgentIntervalHours, newAgentAutoRetry, newAgentTemplate]);
 
   const toggleExpandAgent = (agent: AgentItem) => {
     const willOpen = !expandedAgents[agent.id];
@@ -955,6 +1045,27 @@ export default function App() {
           {/* ==================== TAB 1: OGGI (GOOGLE HEALTH OVERVIEW) ==================== */}
           {activeNav === 'today' && (
             <>
+              {hubState?.ceoReport?.overallStatus === 'attention' && (
+                <button
+                  type="button"
+                  onClick={() => setActiveNav('system')}
+                  className="w-full rounded-[22px] bg-[#4f3200]/70 hover:bg-[#4f3200] px-4 py-3.5 text-left flex items-center justify-between gap-3 transition cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <AlertTriangle className="h-5 w-5 text-[#ffb77c] shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-[#ffddb3]">
+                        CEO Supervisor · Richiesta attenzione
+                      </div>
+                      <div className="text-xs text-[#ffddb3]/90 truncate">
+                        {hubState.ceoReport.summary}
+                      </div>
+                    </div>
+                  </div>
+                  <ChevronRight className="h-4 w-4 text-[#ffddb3] shrink-0" />
+                </button>
+              )}
+
               {/* Hero Activity Ring Card (Google Health Style) */}
               <section className="rounded-[28px] bg-[#1d2129] p-5 sm:p-6">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
@@ -1461,6 +1572,99 @@ export default function App() {
           {/* ==================== TAB 4: SISTEMA (DISPOSITIVI, QR, IMPOSTAZIONI) ==================== */}
           {activeNav === 'system' && (
             <section className="max-w-2xl space-y-4">
+              {/* Salute Sistema · CEO Zero-Knowledge */}
+              <div className="rounded-[28px] bg-[#1d2129] p-5 space-y-4">
+                <div className="flex items-start justify-between gap-3 flex-wrap">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div
+                      className={`h-11 w-11 rounded-2xl flex items-center justify-center shrink-0 ${
+                        hubState?.ceoReport?.overallStatus === 'attention'
+                          ? 'bg-[#4f3200] text-[#ffddb3]'
+                          : 'bg-[#005144] text-[#8bf5df]'
+                      }`}
+                    >
+                      <ShieldCheck className="h-5 w-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-[16px] font-semibold text-[#e3e6ec]">
+                          Salute Sistema · CEO
+                        </span>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                            hubState?.ceoReport?.overallStatus === 'attention'
+                              ? 'bg-[#4f3200] text-[#ffddb3]'
+                              : 'bg-[#005144] text-[#8bf5df]'
+                          }`}
+                        >
+                          {hubState?.ceoReport ? `${hubState.ceoReport.healthScore}%` : '100%'}
+                        </span>
+                      </div>
+                      <div className="text-xs text-[#9aa0a6] mt-0.5">
+                        Blind Protocol attivo · Zero dati personali o bancari esposti
+                      </div>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={Boolean(busyAction._ceo)}
+                    onClick={handleRunCeoAudit}
+                    className="rounded-full bg-[#6dd5be] hover:bg-[#82e2cc] disabled:opacity-55 px-4 py-2 text-xs font-semibold text-[#00382e] inline-flex items-center gap-1.5 transition cursor-pointer"
+                  >
+                    {busyAction._ceo ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    Esegui Audit Ora
+                  </button>
+                </div>
+
+                <div className="rounded-2xl bg-[#262b35] px-4 py-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-[#9aa0a6]">
+                    <span>
+                      {hubState?.ceoReport?.overallStatus === 'attention'
+                        ? 'Richiesta attenzione'
+                        : hubState?.ceoReport?.overallStatus === 'healed'
+                        ? 'Auto-riparazione eseguita'
+                        : 'Supervisione automatica attiva (ogni 6h + su errore)'}
+                    </span>
+                    <span>
+                      {hubState?.ceoReport?.lastAuditAt
+                        ? formatItalianDateTime(hubState.ceoReport.lastAuditAt)
+                        : 'Pronto'}
+                    </span>
+                  </div>
+                  <p className="text-[13px] text-[#e3e6ec] leading-snug">
+                    {hubState?.ceoReport?.summary ||
+                      `Tutti i ${activeCount} agenti attivi sono monitorati dal CEO · 0 token AI consumati a riposo.`}
+                  </p>
+                </div>
+
+                {hubState?.ceoReport?.findings && hubState.ceoReport.findings.length > 0 && (
+                  <div className="space-y-2">
+                    {hubState.ceoReport.findings.map((f, idx) => (
+                      <div
+                        key={`${f.code}_${idx}`}
+                        className="rounded-2xl bg-[#262b35]/80 px-3.5 py-2.5 flex items-start gap-2.5 text-xs"
+                      >
+                        <span
+                          className={`mt-1 h-2 w-2 rounded-full shrink-0 ${
+                            f.level === 'attention'
+                              ? 'bg-[#ffb4ab]'
+                              : f.level === 'healed'
+                              ? 'bg-[#6dd5be]'
+                              : 'bg-[#a8c7fa]'
+                          }`}
+                        />
+                        <span className="text-[#c4c7c5] leading-relaxed">{f.message}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               {/* Stato Connessione */}
               <div className="rounded-[28px] bg-[#1d2129] p-5 space-y-4">
                 <div className="flex items-center justify-between gap-3">
@@ -1688,14 +1892,21 @@ export default function App() {
         </div>
       )}
 
-      {/* ==================== MODALE NUOVO AGENTE ==================== */}
+      {/* ==================== MODALE NUOVO AGENTE PLUG-AND-PLAY ==================== */}
       {showAddModal && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-lg rounded-[28px] bg-[#1d2129] p-6 shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <Terminal className="h-5 w-5 text-[#6dd5be]" />
-                <h3 className="text-base font-semibold text-[#e3e6ec]">Aggiungi Nuovo Agente AI</h3>
+                <div>
+                  <h3 className="text-base font-semibold text-[#e3e6ec]">
+                    Nuovo Agente Plug-and-Play
+                  </h3>
+                  <p className="text-[11px] text-[#9aa0a6]">
+                    Entra subito sotto il controllo automatico del CEO Supervisor
+                  </p>
+                </div>
               </div>
               <button
                 onClick={() => setShowAddModal(false)}
@@ -1706,12 +1917,36 @@ export default function App() {
             </div>
 
             <form onSubmit={handleAddAgent} className="space-y-3.5">
+              {/* Scelta rapida template */}
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    ['mac', 'Script Mac'],
+                    ['cloud', 'Cloud / Webhook'],
+                    ['passive', 'Solo Report'],
+                  ] as ['mac' | 'cloud' | 'passive', string][]
+                ).map(([tpl, lbl]) => (
+                  <button
+                    key={tpl}
+                    type="button"
+                    onClick={() => setNewAgentTemplate(tpl)}
+                    className={`rounded-2xl py-2.5 px-3 text-xs font-semibold transition cursor-pointer ${
+                      newAgentTemplate === tpl
+                        ? 'bg-[#005144] text-[#8bf5df]'
+                        : 'bg-[#262b35] text-[#9aa0a6] hover:text-white'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs text-[#9aa0a6] mb-1">ID Univoco</label>
                   <input
                     required
-                    placeholder="es. agente_documenti"
+                    placeholder="es. backup_foto_mac"
                     value={newAgentId}
                     onChange={(e) => setNewAgentId(e.target.value)}
                     className="w-full rounded-2xl bg-[#262b35] px-3.5 py-2.5 text-xs text-white focus:outline-none focus:ring-2 focus:ring-[#6dd5be]"
@@ -1721,7 +1956,7 @@ export default function App() {
                   <label className="block text-xs text-[#9aa0a6] mb-1">Nome Visualizzato</label>
                   <input
                     required
-                    placeholder="es. Assistente Documenti"
+                    placeholder="es. Backup Foto"
                     value={newAgentName}
                     onChange={(e) => setNewAgentName(e.target.value)}
                     className="w-full rounded-2xl bg-[#262b35] px-3.5 py-2.5 text-xs text-white focus:outline-none focus:ring-2 focus:ring-[#6dd5be]"
@@ -1739,24 +1974,78 @@ export default function App() {
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs text-[#9aa0a6] mb-1">Pianificazione</label>
+                  <label className="block text-xs text-[#9aa0a6] mb-1">Etichetta Orario</label>
                   <input
                     value={newAgentSchedule}
                     onChange={(e) => setNewAgentSchedule(e.target.value)}
                     className="w-full rounded-2xl bg-[#262b35] px-3.5 py-2.5 text-xs text-white focus:outline-none focus:ring-2 focus:ring-[#6dd5be]"
                   />
                 </div>
-                <label className="flex items-center gap-2 text-xs text-[#c4c7c5] pt-4 cursor-pointer">
+                <div>
+                  <label className="block text-xs text-[#9aa0a6] mb-1">
+                    Intervallo atteso CEO (ore)
+                  </label>
                   <input
-                    type="checkbox"
-                    checked={newAgentCloud}
-                    onChange={(e) => setNewAgentCloud(e.target.checked)}
-                    className="rounded accent-[#6dd5be]"
+                    type="number"
+                    min="1"
+                    max="720"
+                    placeholder="24"
+                    value={newAgentIntervalHours}
+                    onChange={(e) => setNewAgentIntervalHours(e.target.value)}
+                    className="w-full rounded-2xl bg-[#262b35] px-3.5 py-2.5 text-xs text-white focus:outline-none focus:ring-2 focus:ring-[#6dd5be]"
                   />
-                  Gira nel Cloud (a Mac spento)
-                </label>
+                </div>
+              </div>
+
+              {newAgentTemplate === 'cloud' && (
+                <div>
+                  <label className="block text-xs text-[#9aa0a6] mb-1">
+                    Webhook di avvio remoto (opzionale)
+                  </label>
+                  <input
+                    type="url"
+                    placeholder="https://..."
+                    value={newAgentWebhookUrl}
+                    onChange={(e) => setNewAgentWebhookUrl(e.target.value)}
+                    className="w-full rounded-2xl bg-[#262b35] px-3.5 py-2.5 text-xs text-white focus:outline-none focus:ring-2 focus:ring-[#6dd5be]"
+                  />
+                </div>
+              )}
+
+              <label className="flex items-center gap-2.5 text-xs text-[#c4c7c5] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newAgentAutoRetry}
+                  onChange={(e) => setNewAgentAutoRetry(e.target.checked)}
+                  className="rounded accent-[#6dd5be]"
+                />
+                Abilita auto-riparazione CEO (1 tentativo sicuro in caso di blocco o errore)
+              </label>
+
+              {/* Snippet SDK pronto da incollare */}
+              <div className="rounded-2xl bg-[#171a21] p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-[#9aa0a6]">
+                    Collegamento Python in 4 righe (`hub_sdk.py`)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(sdkSnippetText);
+                      setCopiedSdkSnippet(true);
+                      setTimeout(() => setCopiedSdkSnippet(false), 2000);
+                    }}
+                    className="rounded-full bg-[#262b35] hover:bg-[#303642] px-2.5 py-1 text-[11px] text-[#8bf5df] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {copiedSdkSnippet ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                    {copiedSdkSnippet ? 'Copiato' : 'Copia'}
+                  </button>
+                </div>
+                <pre className="text-[11px] text-[#c4c7c5] font-mono overflow-x-auto leading-relaxed">
+                  {sdkSnippetText}
+                </pre>
               </div>
 
               <button
@@ -1764,7 +2053,7 @@ export default function App() {
                 disabled={Boolean(busyAction._new)}
                 className="w-full rounded-full bg-[#6dd5be] hover:bg-[#82e2cc] py-3 text-sm font-semibold text-[#00382e] transition cursor-pointer"
               >
-                {busyAction._new ? 'Registrazione...' : 'Aggiungi alla Dashboard'}
+                {busyAction._new ? 'Registrazione...' : 'Aggiungi Agente al Sistema'}
               </button>
             </form>
           </div>

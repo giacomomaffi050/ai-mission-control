@@ -21,6 +21,20 @@ export interface AgentRun {
   operations: AtomicOperation[];
 }
 
+export interface AgentManifestConfig {
+  expectedIntervalHours?: number | null;
+  maxRunningMinutes?: number;
+  autoRetry?: boolean;
+  dispatchType?:
+    | 'mac_queue'
+    | 'webhook'
+    | 'passive'
+    | 'github_workflow'
+    | 'apps_script_fn'
+    | 'client_on_demand';
+  webhookUrl?: string;
+}
+
 export interface AgentItem {
   id: string;
   name: string;
@@ -37,7 +51,30 @@ export interface AgentItem {
   canUndo: boolean;
   externalUrl?: string;
   targetUrl?: string;
+  manifest?: AgentManifestConfig;
   runs: AgentRun[];
+}
+
+export interface CeoFinding {
+  level: 'attention' | 'healed' | 'info';
+  agentId: string;
+  code: string;
+  message: string;
+}
+
+export interface CeoReport {
+  lastAuditAt: string;
+  trigger: string;
+  healthScore: number;
+  overallStatus: 'healthy' | 'healed' | 'attention';
+  checkedAgentsCount: number;
+  healedCount: number;
+  anomaliesCount: number;
+  aiUsed?: boolean;
+  aiModel?: string;
+  blindProtocolVerified?: boolean;
+  summary: string;
+  findings: CeoFinding[];
 }
 
 export interface MacCommandItem {
@@ -55,6 +92,7 @@ export interface HubState {
   macHeartbeatAt: string | null;
   macQueue: MacCommandItem[];
   agents: AgentItem[];
+  ceoReport?: CeoReport;
 }
 
 export interface HubCredentials {
