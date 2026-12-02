@@ -5,6 +5,7 @@ import {
   Activity,
   AlertTriangle,
   ArrowUpRight,
+  Bell,
   Bot,
   Camera,
   Check,
@@ -140,6 +141,18 @@ export default function App() {
   const [loading, setLoading] = useState<boolean>(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'warn' | 'err' } | null>(null);
+  const [sysNotifEnabled, setSysNotifEnabled] = useState<boolean>(() => {
+    try {
+      return (
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted' &&
+        localStorage.getItem('ai_mission_control_sys_notif_v1') !== '0'
+      );
+    } catch {
+      return false;
+    }
+  });
+  const lastSeenRunIdsRef = useRef<Record<string, string>>({});
 
   // Navigation (Google Health: Oggi · Scanner · Attività · Sistema)
   const [activeNav, setActiveNav] = useState<NavSection>('today');
@@ -176,12 +189,77 @@ export default function App() {
   const [newAgentSchedule, setNewAgentSchedule] = useState('Ogni giorno · 09:00');
   const [newAgentCloud, setNewAgentCloud] = useState(true);
 
-  const showToast = useCallback((text: string, kind: 'ok' | 'warn' | 'err' = 'ok') => {
-    setToast({ text, kind });
-    setTimeout(() => {
-      setToast((prev) => (prev?.text === text ? null : prev));
-    }, 4200);
-  }, []);
+  const notifyUser = useCallback(
+    (title: string, text: string, kind: 'ok' | 'warn' | 'err' = 'ok') => {
+      const isAttention = kind === 'err' || kind === 'warn';
+      const isAppVisible =
+        typeof document !== 'undefined' && document.visibilityState === 'visible';
+
+      // Fuori dall'app -> Notifica di sistema nativa (iPhone PWA / Mac)
+      if (
+        !isAppVisible &&
+        sysNotifEnabled &&
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted'
+      ) {
+        try {
+          new Notification(isAttention ? `⚠️ ${title}` : `✓ ${title}`, {
+            body: text,
+            tag: `mc_${kind}_${Date.now()}`,
+          });
+          return;
+        } catch {
+          // Fallback a notifica interna
+        }
+      }
+
+      // Dentro l'app -> Notifica interna Material 3 (distinta tra Attenzione e Info)
+      setToast({ text: title ? `${title} · ${text}` : text, kind });
+      setTimeout(
+        () => {
+          setToast((prev) => (prev?.text === (title ? `${title} · ${text}` : text) ? null : prev));
+        },
+        isAttention ? 6000 : 4000
+      );
+    },
+    [sysNotifEnabled]
+  );
+
+  const showToast = useCallback(
+    (text: string, kind: 'ok' | 'warn' | 'err' = 'ok') => {
+      notifyUser('', text, kind);
+    },
+    [notifyUser]
+  );
+
+  const handleToggleSystemNotifications = async () => {
+    if (typeof Notification === 'undefined') {
+      showToast('Notifiche di sistema non supportate su questo browser (su iPhone aggiungi l’app a Home).', 'warn');
+      return;
+    }
+    if (sysNotifEnabled) {
+      setSysNotifEnabled(false);
+      try {
+        localStorage.setItem('ai_mission_control_sys_notif_v1', '0');
+      } catch {
+        // Ignore
+      }
+      showToast('Notifiche di sistema disattivate', 'ok');
+      return;
+    }
+    const perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+    if (perm === 'granted') {
+      setSysNotifEnabled(true);
+      try {
+        localStorage.setItem('ai_mission_control_sys_notif_v1', '1');
+      } catch {
+        // Ignore
+      }
+      showToast('Notifiche di sistema attive su questo dispositivo', 'ok');
+    } else {
+      showToast('Permesso notifiche negato nelle impostazioni del browser', 'warn');
+    }
+  };
 
   useEffect(() => {
     if (creds) return;
@@ -318,6 +396,23 @@ export default function App() {
       setSyncError(null);
       try {
         const fresh = await fetchHubState(target);
+        // Rileva nuove operazioni completate in background e invia notifica immediata
+        const prevMap = lastSeenRunIdsRef.current;
+        const isFirstLoad = Object.keys(prevMap).length === 0;
+        for (const ag of applyAgentDisplayOverrides(fresh.agents || [])) {
+          const latestRun = ag.runs?.[0];
+          if (!latestRun) continue;
+          if (!isFirstLoad && prevMap[ag.id] && prevMap[ag.id] !== latestRun.id) {
+            const isErr = latestRun.status === 'error';
+            const isWarn = latestRun.status === 'warning' || latestRun.status === 'undone';
+            notifyUser(
+              ag.name,
+              latestRun.summary || (isErr ? 'Operazione non riuscita' : 'Operazione completata'),
+              isErr ? 'err' : isWarn ? 'warn' : 'ok'
+            );
+          }
+          prevMap[ag.id] = latestRun.id;
+        }
         setHubState(fresh);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -1406,8 +1501,37 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Azioni di Sistema */}
+      {/* Azioni di Sistema */}
               <div className="rounded-[28px] bg-[#1d2129] overflow-hidden divide-y divide-white/[0.06]">
+                <button
+                  type="button"
+                  onClick={handleToggleSystemNotifications}
+                  className="w-full px-5 py-4 flex items-center justify-between gap-3 hover:bg-white/[0.03] transition cursor-pointer"
+                >
+                  <div className="flex items-center gap-3.5">
+                    <div className="h-10 w-10 rounded-2xl bg-[#262b35] flex items-center justify-center text-[#6dd5be]">
+                      <Bell className="h-5 w-5" />
+                    </div>
+                    <div className="text-left">
+                      <div className="text-sm font-semibold text-[#e3e6ec]">Notifiche di sistema</div>
+                      <div className="text-xs text-[#9aa0a6]">
+                        {sysNotifEnabled
+                          ? 'Attive: avvisi nativi su iPhone/Mac quando sei fuori dall’app'
+                          : 'Spente: tocca per attivare le notifiche fuori dall’app'}
+                      </div>
+                    </div>
+                  </div>
+                  <span
+                    className={`rounded-full px-3 py-1 text-[11px] font-semibold ${
+                      sysNotifEnabled
+                        ? 'bg-[#005144] text-[#8bf5df]'
+                        : 'bg-[#262b35] text-[#9aa0a6]'
+                    }`}
+                  >
+                    {sysNotifEnabled ? 'Attive' : 'Attiva'}
+                  </span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => setShowQrModal(true)}
