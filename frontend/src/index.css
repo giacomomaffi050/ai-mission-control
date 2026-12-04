@@ -1,42 +1,276 @@
 @import "tailwindcss";
 
+/* Il magazzino: parete gialla di giorno, blu notte con le luci spente. I colori si cambiano qui
+   (quelli delle scatole in Racks.tsx). */
 :root {
+  color-scheme: light;
+  --wall: #ffc933;
+  --floor: #eeb111;
+  --on-wall: #17203f;
+  --rack: #17203f;
+  --rack-back: rgb(23 32 63 / 0.16);
+  --paper: #eff1f6;
+  --card: #ffffff;
+  --fill: #e3e7f0;
+  --ink: #17203f;
+  --muted: #566080;
+  --line: #e1e5ee;
+  --ok: #1b7f5e;
+  --warn: #a85400;
+  --err: #c93420;
+}
+
+:root[data-theme="dark"] {
   color-scheme: dark;
-  --m3-bg: #111318;
-  --m3-surface-low: #171a21;
-  --m3-surface: #1d2129;
-  --m3-surface-high: #262b35;
-  --m3-surface-highest: #303642;
-  --m3-primary: #6dd5be;
-  --m3-primary-container: #005144;
-  --m3-on-primary-container: #8bf5df;
-  --m3-secondary: #a8c7fa;
-  --m3-secondary-container: #004a77;
-  --m3-text: #e3e6ec;
-  --m3-muted: #9aa0a6;
+  --wall: #1d2550;
+  --floor: #161c40;
+  --on-wall: #ffd45c;
+  --rack: #5664a8;
+  --rack-back: rgb(8 11 30 / 0.4);
+  --paper: #10142b;
+  --card: #1a2040;
+  --fill: #2a3157;
+  --ink: #eef0fa;
+  --muted: #a6aecf;
+  --line: #2a3157;
+  --ok: #4ccb9f;
+  --warn: #ffb454;
+  --err: #ff8573;
 }
 
-body {
-  background-color: var(--m3-bg);
-  color: var(--m3-text);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  padding-top: env(safe-area-inset-top);
-  padding-bottom: env(safe-area-inset-bottom);
-  min-height: 100dvh;
-  -webkit-font-smoothing: antialiased;
+@theme inline {
+  --color-wall: var(--wall);
+  --color-on-wall: var(--on-wall);
+  --color-paper: var(--paper);
+  --color-card: var(--card);
+  --color-fill: var(--fill);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-err: var(--err);
+  --font-sans: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
 }
 
-@keyframes scannerSlideUp {
-  from {
-    opacity: 0;
-    transform: translateY(18px);
+@layer base {
+  body {
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    min-height: 100dvh;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
   }
-  to {
-    opacity: 1;
-    transform: translateY(0);
+  button:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 3px solid var(--ink);
+    outline-offset: 2px;
+  }
+  h1, h2, h3 {
+    text-wrap: balance;
+  }
+  html:has(dialog[open]) {
+    overflow: hidden;
   }
 }
 
-.animate-scanner-slide-up {
-  animation: scannerSlideUp 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+@layer components {
+  .card {
+    background: var(--card);
+    border-radius: 14px;
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 46px;
+    padding: 0 18px;
+    border-radius: 12px;
+    font-size: 16px;
+    font-weight: 700;
+    background: var(--fill);
+    color: var(--ink);
+    transition: transform 0.15s, opacity 0.15s;
+  }
+  .btn:active:not(:disabled) {
+    transform: translateY(2px);
+  }
+  .btn:disabled {
+    opacity: 0.45;
+  }
+  .btn-ink {
+    background: #ffc933;
+    color: #17203f;
+  }
+  .btn-round {
+    width: 46px;
+    padding: 0;
+    flex-shrink: 0;
+  }
+  .chip {
+    min-height: 38px;
+    padding: 0 13px;
+    border-radius: 10px;
+    font-size: 15px;
+    font-weight: 700;
+    white-space: nowrap;
+    background: var(--fill);
+  }
+  .chip[aria-pressed="true"] {
+    background: var(--ink);
+    color: var(--paper);
+  }
+  .field {
+    width: 100%;
+    min-height: 46px;
+    padding: 0 14px;
+    border-radius: 12px;
+    border: 2px solid var(--line);
+    background: var(--card);
+    font-size: 16px;
+  }
+
+  /* Parete e pavimento su cui poggiano gli scaffali */
+  .warehouse {
+    background: linear-gradient(var(--wall) calc(100% - 92px), var(--floor) calc(100% - 92px));
+    color: var(--on-wall);
+  }
+  .racks {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(104px, 210px);
+    justify-content: safe center;
+    gap: 12px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .rack {
+    transition: transform 0.2s;
+  }
+  .rack:focus-visible {
+    outline-offset: -3px;
+  }
+  .rack-sign {
+    background: var(--card);
+    color: var(--ink);
+    border-radius: 8px;
+    padding: 6px 9px 7px;
+  }
+  [data-theme="dark"] .rack-sign {
+    background: var(--fill);
+  }
+  .crate {
+    animation: crate-in 0.35s cubic-bezier(0.2, 0.8, 0.3, 1) backwards;
+  }
+  .crate-working {
+    animation: crate-lift 1.2s ease-in-out infinite alternate;
+  }
+
+  /* Barra in basso su telefono, colonna a sinistra su computer */
+  .nav {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 40;
+    display: flex;
+    justify-content: space-around;
+    padding: 6px 12px max(6px, env(safe-area-inset-bottom));
+    background: var(--card);
+    border-top: 1px solid var(--line);
+  }
+  .nav button {
+    display: flex;
+    flex: 1;
+    max-width: 130px;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    padding: 7px 0 5px;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--muted);
+  }
+  .nav button[aria-current] {
+    color: var(--ink);
+    box-shadow: 0 -7px 0 -3px #ffc933;
+  }
+  @media (min-width: 1024px) {
+    .nav {
+      inset: 0 auto 0 0;
+      width: 96px;
+      flex-direction: column;
+      justify-content: center;
+      gap: 10px;
+      padding: 0;
+      border: 0;
+      border-right: 1px solid var(--line);
+    }
+    .nav button {
+      flex: none;
+      max-width: none;
+      padding: 14px 0;
+    }
+    .nav button[aria-current] {
+      box-shadow: inset 4px 0 0 #ffc933;
+    }
+  }
+
+  /* Pannello: dal basso su telefono, a destra su computer */
+  .sheet {
+    position: fixed;
+    inset: auto 0 0;
+    width: 100%;
+    max-width: none;
+    max-height: 90dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-radius: 20px 20px 0 0;
+    background: var(--paper);
+    color: var(--ink);
+    padding: 0 18px calc(24px + env(safe-area-inset-bottom));
+    animation: sheet-up 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .sheet::backdrop {
+    background: rgb(10 14 36 / 0.5);
+  }
+  @media (min-width: 1024px) {
+    .sheet {
+      inset: 0 0 0 auto;
+      width: 460px;
+      max-height: none;
+      height: 100dvh;
+      border-radius: 0;
+      animation-name: sheet-side;
+    }
+  }
+
+  .toast {
+    position: fixed;
+    inset: calc(14px + env(safe-area-inset-top)) 16px auto;
+    margin: 0 auto;
+    width: fit-content;
+    max-width: min(420px, calc(100vw - 32px));
+    border: 0;
+    border-radius: 12px;
+    padding: 12px 16px;
+    background: var(--ink);
+    color: var(--paper);
+    z-index: 60;
+    animation: toast-in 0.25s ease-out;
+  }
+}
+
+@keyframes crate-in { from { transform: translateY(-9px); opacity: 0; } }
+@keyframes crate-lift { to { transform: translateY(-4px); } }
+@keyframes sheet-up { from { transform: translateY(100%); } }
+@keyframes sheet-side { from { transform: translateX(100%); } }
+@keyframes toast-in { from { transform: translateY(-12px); opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::backdrop { animation: none !important; transition: none !important; }
 }

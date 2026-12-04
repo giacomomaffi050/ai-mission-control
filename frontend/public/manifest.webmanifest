@@ -4,8 +4,8 @@
   "description": "Centro di controllo cloud 24/7 per tutti i tuoi agenti AI personali",
   "start_url": "./",
   "display": "standalone",
-  "background_color": "#090b10",
-  "theme_color": "#090b10",
+  "background_color": "#ffc933",
+  "theme_color": "#ffc933",
   "orientation": "portrait-primary",
   "icons": [
     {
