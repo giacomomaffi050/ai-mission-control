@@ -438,13 +438,15 @@ function classifyGenericDocument(
   docDate: string,
   preservedTokens: string[]
 ): GenericRuleResult | null {
+  // Come Archibo Drive e Swipo: conta solo ciò che sta nel nome del file o nell'intestazione
+  const head = low.slice(0, 300);
   const combined = `${origBase.replace(/[_-]+/g, ' ')} \n ${textNorm}`;
   const plateMatch = combined.match(/\b([A-Z]{2}\s?\d{3}\s?[A-Z]{2})\b/);
   const plateToken = plateMatch ? plateMatch[1].replace(/\s+/g, '') : '';
 
   // 1. SALUTE E REFERTI
   if (
-    hasAny(low, [
+    hasAny(head, [
       'referto', 'esami del sangue', 'esame ematochimico', 'laboratorio analisi',
       'azienda ulss', 'aulss', 'ulss ', 'ricetta elettronica', 'promemoria ricetta',
       'visita specialistica', 'certificato medico', 'idoneità sportiva', 'idoneita sportiva',
@@ -490,7 +492,7 @@ function classifyGenericDocument(
 
   // 2. FISCO E 730
   if (
-    hasAny(low, [
+    hasAny(head, [
       'modello 730', '730-', 'modello f24', 'delega irrevocabile', 'certificazione unica',
       'agenzia delle entrate', 'cassetto fiscale', 'attestazione isee', 'dichiarazione dsu',
       'redditi pf', 'acconto irpef', 'saldo irpef', 'ravvedimento', 'tributo ',
@@ -524,7 +526,7 @@ function classifyGenericDocument(
 
   // 3. BOLLETTE E UTENZE
   if (
-    hasAny(low, [
+    hasAny(head, [
       'bolletta', 'fornitura di energia', 'fornitura energia', 'fornitura gas',
       'codice pod', 'codice pdr', 'mercato libero', 'servizio elettrico',
       'consumi fatturati', 'servizio idrico', 'conto telefonico', 'offerta fibra', 'tari ',
@@ -570,7 +572,7 @@ function classifyGenericDocument(
 
   // 4. ESTRATTI CONTO
   if (
-    hasAny(low, [
+    hasAny(head, [
       'estratto conto', 'riepilogo competenze', 'conto scalare', 'giacenza media',
       'documento di sintesi', 'contabile bancaria', 'disposizione di bonifico', 'ricevuta bonifico',
     ])
@@ -606,7 +608,7 @@ function classifyGenericDocument(
 
   // 5. AUTO E VEICOLI
   if (
-    hasAny(low, [
+    hasAny(head, [
       'certificato di assicurazione', 'polizza auto', 'responsabilità civile auto', 'rc auto',
       'carta verde', 'carta di circolazione', 'documento unico di circolazione',
       'tassa automobilistica', 'bollo auto', 'revisione veicolo', 'tagliando auto',
@@ -649,7 +651,7 @@ function classifyGenericDocument(
 
   // 6. UNIVERSITÀ
   if (
-    hasAny(low, [
+    hasAny(head, [
       'università', 'universita', 'piano di studi', 'tassa universitaria',
       'iscrizione universit', 'libretto universitario', "appello d'esame", 'corso di laurea',
       'laboratorio di progettazione', 'architettura', 'matricola ',
@@ -667,7 +669,7 @@ function classifyGenericDocument(
 
   // 7. VIAGGI E BIGLIETTI
   if (
-    hasAny(low, [
+    hasAny(head, [
       "carta d'imbarco", 'boarding pass', 'biglietto elettronico', 'codice pnr',
       'trenitalia', 'italo - nuovo trasporto', 'ryanair', 'easyjet', 'wizz air',
       'prenotazione alberghiera', 'booking.com', 'airbnb',
@@ -697,7 +699,7 @@ function classifyGenericDocument(
 
   // 8. IDENTITÀ E CONTRATTI
   if (
-    hasAny(low, [
+    hasAny(head, [
       "carta d'identit", 'carta di identit', 'passaporto', 'patente di guida',
       'tessera sanitaria', 'codice fiscale', 'contratto di locazione', 'contratto di lavoro',
       'lettera di assunzione', 'scrittura privata', 'incarico professionale',
@@ -732,7 +734,7 @@ function classifyGenericDocument(
 
   // 9. FATTURE E RICEVUTE
   if (
-    hasAny(low, [
+    hasAny(head, [
       'fattura n', 'fattura elettronica', 'documento commerciale', 'ricevuta di pagamento',
       'ricevuta fiscale', 'ordine #', 'numero ordine', 'riepilogo ordine', 'totale documento',
       'imponibile', 'partita iva', 'cedente/prestatore',
@@ -766,7 +768,7 @@ function classifyGenericDocument(
   }
 
   // 10. LAVORO / CV
-  if (hasAny(low, ['preventivo', 'proposta commerciale', 'capitolato', 'relazione tecnica', 'curriculum vitae', 'brief progetto'])) {
+  if (hasAny(head, ['preventivo', 'proposta commerciale', 'capitolato', 'relazione tecnica', 'curriculum vitae', 'brief progetto'])) {
     const isCv = /curriculum/i.test(low);
     const issuer = isCv ? 'Personale' : extractCapitalizedEntity(textNorm) || preservedTokens[0] || '';
     const detail = isCv ? 'CurriculumVitae' : /preventivo/i.test(low) ? 'Preventivo' : 'Elaborato';
