@@ -49,6 +49,7 @@ import {
   saveStoredCredentials,
   toggleAgentRemote,
   undoLastOperationRemote,
+  adoptDeviceKey,
 } from './api/hubClient';
 import type { AgentItem, AgentRun, HubCredentials, HubState } from './types';
 
@@ -451,6 +452,12 @@ export default function App() {
     }, 25000);
     return () => clearInterval(interval);
   }, [creds, refreshState]);
+
+  // Ogni dispositivo usa una chiave propria, che si può revocare senza scollegare gli altri
+  useEffect(() => {
+    if (!creds || creds.ownKey) return;
+    void adoptDeviceKey(creds).then((next) => next && setCreds(next));
+  }, [creds]);
 
   const hasActiveOrQueuedJobs = useMemo(() => {
     if (!hubState) return false;

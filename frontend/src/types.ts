@@ -98,4 +98,6 @@ export interface HubState {
 export interface HubCredentials {
   hubUrl: string;
   masterKey: string;
+  /** La chiave è di questo dispositivo: non serve più crearne una. */
+  ownKey?: boolean;
 }

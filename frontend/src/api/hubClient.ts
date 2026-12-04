@@ -231,6 +231,40 @@ async function callHubApi<T>(creds: HubCredentials, payload: Record<string, unkn
   return data as T;
 }
 
+const toHex = (bytes: Uint8Array) => [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+/**
+ * Sostituisce la chiave principale con una creata su questo dispositivo: l'Hub ne riceve solo l'impronta.
+ * Si salva soltanto dopo aver verificato che funziona, quindi un errore lascia tutto com'era.
+ */
+export async function adoptDeviceKey(creds: HubCredentials): Promise<HubCredentials | null> {
+  if (creds.ownKey) return null;
+  const key = toHex(crypto.getRandomValues(new Uint8Array(32)));
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
+  const next: HubCredentials = { hubUrl: creds.hubUrl, masterKey: key, ownKey: true };
+  let alreadyOwn = false;
+  try {
+    await callHubApi(creds, {
+      action: 'register_device_key',
+      name: `app-${key.slice(0, 6)}`,
+      role: 'iphone',
+      keyHash: toHex(new Uint8Array(digest)),
+    });
+  } catch (err) {
+    // Solo la chiave principale può crearne altre: se viene rifiutata, questa è già di un dispositivo
+    alreadyOwn = err instanceof Error && err.message.includes('UNAUTHORIZED');
+    if (!alreadyOwn) return null;
+    next.masterKey = creds.masterKey;
+  }
+  try {
+    if (!alreadyOwn) await fetchHubState(next);
+  } catch {
+    return null;
+  }
+  saveStoredCredentials(next);
+  return next;
+}
+
 export async function fetchHubState(creds: HubCredentials): Promise<HubState> {
   const res = await callHubApi<{ ok: true; state: HubState }>(creds, { action: 'get_state' });
   saveCachedHubState(res.state);
