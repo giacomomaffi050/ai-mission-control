@@ -1,9 +1,7 @@
 import type {
   AgentItem,
-  AnalyzeScanResponse,
   CeoFinding,
   CeoReport,
-  CommitScanPayload,
   HubCredentials,
   HubState,
 } from '../types';
@@ -370,72 +368,4 @@ export async function runCeoAuditRemote(
     }
     throw err;
   }
-}
-
-export async function checkScanDuplicateRemote(
-  creds: HubCredentials,
-  docDate: string,
-  amount: number,
-  isIncome: boolean
-): Promise<{ d: string; a: number; m: string } | null> {
-  if (!amount || amount <= 0) return null;
-  try {
-    const res = await callHubApi<{
-      ok: true;
-      duplicateFound: { d: string; a: number; m: string } | null;
-    }>(creds, {
-      action: 'check_scan_duplicate',
-      docDate,
-      amount: Math.abs(amount),
-      isIncome,
-    });
-    return res.duplicateFound || null;
-  } catch {
-    return null;
-  }
-}
-
-export async function analyzeScanRemote(
-  creds: HubCredentials,
-  pdfBase64: string,
-  originalFileName: string
-): Promise<AnalyzeScanResponse> {
-  const res = await callHubApi<{
-    ok: true;
-    analysis: AnalyzeScanResponse['analysis'];
-    availableFolders: string[];
-    availableCategories: string[];
-  }>(creds, {
-    action: 'analyze_scan',
-    pdfBase64,
-    originalFileName,
-  });
-  return {
-    analysis: res.analysis,
-    availableFolders: res.availableFolders || [],
-    availableCategories: res.availableCategories || [],
-  };
-}
-
-export async function commitScanRemote(
-  creds: HubCredentials,
-  payload: CommitScanPayload
-): Promise<{ message: string; fileName: string; webViewLink: string; state: HubState }> {
-  const res = await callHubApi<{
-    ok: true;
-    message: string;
-    fileName: string;
-    webViewLink: string;
-    state: HubState;
-  }>(creds, {
-    action: 'commit_scan',
-    ...payload,
-  });
-  saveCachedHubState(res.state);
-  return {
-    message: res.message,
-    fileName: res.fileName,
-    webViewLink: res.webViewLink,
-    state: res.state,
-  };
 }

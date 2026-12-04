@@ -28,7 +28,6 @@ import {
   QrCode,
   RefreshCw,
   RotateCcw,
-  ScanLine,
   Settings,
   ShieldCheck,
   Smartphone,
@@ -52,9 +51,8 @@ import {
   undoLastOperationRemote,
 } from './api/hubClient';
 import type { AgentItem, AgentRun, HubCredentials, HubState } from './types';
-import ScannerModal from './components/ScannerModal';
 
-type NavSection = 'today' | 'scanner' | 'activity' | 'system';
+type NavSection = 'today' | 'activity' | 'system';
 type FilterTab = 'all' | 'cloud' | 'mac' | 'active';
 
 const AGENT_DISPLAY_OVERRIDES: Record<string, { name: string; subtitle: string }> = {
@@ -156,7 +154,7 @@ export default function App() {
   const lastSeenRunIdsRef = useRef<Record<string, string>>({});
   const lastCeoAlertStampRef = useRef<string>('');
 
-  // Navigation (Google Health: Oggi · Scanner · Attività · Sistema)
+  // Navigation (Google Health: Oggi · Attività · Sistema)
   const [activeNav, setActiveNav] = useState<NavSection>('today');
   const [filterTab, setFilterTab] = useState<FilterTab>('all');
   const [activityAgentFilter, setActivityAgentFilter] = useState<string>('all');
@@ -887,7 +885,6 @@ if hub.is_enabled("${slug}"):
 
   const navItems: { id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'today', label: 'Oggi', icon: Home },
-    { id: 'scanner', label: 'Scanner', icon: ScanLine },
     { id: 'activity', label: 'Attività', icon: Clock },
     { id: 'system', label: 'Sistema', icon: Settings },
   ];
@@ -895,8 +892,6 @@ if hub.is_enabled("${slug}"):
   const pageHeading =
     activeNav === 'today'
       ? 'Oggi'
-      : activeNav === 'scanner'
-      ? 'Scanner'
       : activeNav === 'activity'
       ? 'Attività'
       : 'Sistema';
@@ -918,17 +913,6 @@ if hub.is_enabled("${slug}"):
               </div>
             </div>
           </div>
-
-          {/* Extended FAB Material 3 */}
-          <button
-            type="button"
-            onClick={() => setActiveNav('scanner')}
-            className="w-full h-14 rounded-[18px] bg-[#005144] hover:bg-[#006152] text-[#8bf5df] flex items-center justify-center lg:justify-start lg:px-4 gap-3 font-semibold text-sm transition cursor-pointer shadow-lg shadow-black/20"
-            title="Nuova Scansione / PDF"
-          >
-            <Camera className="h-5 w-5 shrink-0" />
-            <span className="hidden lg:inline">Scansiona / PDF</span>
-          </button>
 
           {/* Nav Links */}
           <nav className="space-y-1.5">
@@ -1116,13 +1100,6 @@ if hub.is_enabled("${slug}"):
                       <div className="pt-1 flex items-center gap-2 flex-wrap">
                         <button
                           type="button"
-                          onClick={() => setActiveNav('scanner')}
-                          className="rounded-full bg-[#6dd5be] hover:bg-[#82e2cc] px-4 py-2 text-xs font-semibold text-[#00382e] inline-flex items-center gap-1.5 transition cursor-pointer"
-                        >
-                          <Camera className="h-3.5 w-3.5" /> Scansiona documento
-                        </button>
-                        <button
-                          type="button"
                           onClick={() => setActiveNav('activity')}
                           className="rounded-full bg-[#262b35] hover:bg-[#303642] px-4 py-2 text-xs font-medium text-[#e3e6ec] transition cursor-pointer"
                         >
@@ -1214,16 +1191,12 @@ if hub.is_enabled("${slug}"):
                           <div className="flex items-start gap-3.5 min-w-0">
                             <div
                               className={`h-11 w-11 rounded-2xl flex items-center justify-center shrink-0 ${
-                                agent.id.includes('scanner')
-                                  ? 'bg-[#005144] text-[#8bf5df]'
-                                  : agent.runsWhenMacOff
+                                agent.runsWhenMacOff
                                   ? 'bg-[#004a77] text-[#c2e7ff]'
                                   : 'bg-[#262b35] text-[#c4c7c5]'
                               }`}
                             >
-                              {agent.id.includes('scanner') ? (
-                                <ScanLine className="h-5 w-5" />
-                              ) : agent.runsWhenMacOff ? (
+                              {agent.runsWhenMacOff ? (
                                 <Cloud className="h-5 w-5" />
                               ) : (
                                 <Laptop className="h-5 w-5" />
@@ -1290,17 +1263,6 @@ if hub.is_enabled("${slug}"):
                         {/* Action Pills */}
                         <div className="flex items-center justify-between gap-2 flex-wrap">
                           <div className="flex items-center gap-2 flex-wrap">
-                            {agent.id.includes('scanner') && (
-                              <button
-                                type="button"
-                                disabled={!agent.enabled}
-                                onClick={() => setActiveNav('scanner')}
-                                className="rounded-full bg-[#6dd5be] hover:bg-[#82e2cc] disabled:opacity-40 px-4 py-2 text-xs font-semibold text-[#00382e] inline-flex items-center gap-1.5 transition cursor-pointer"
-                              >
-                                <Camera className="h-3.5 w-3.5" /> Scansiona
-                              </button>
-                            )}
-
                             {agent.canRunNow && (
                               <button
                                 type="button"
@@ -1445,22 +1407,7 @@ if hub.is_enabled("${slug}"):
             </>
           )}
 
-          {/* ==================== TAB 2: SCANNER (INTEGRATO FULL-VIEW) ==================== */}
-          {activeNav === 'scanner' && (
-            <section className="pb-4">
-              <ScannerModal
-                embedded
-                creds={creds}
-                onClose={() => setActiveNav('today')}
-                onCompleted={(newState, msg) => {
-                  setHubState(newState);
-                  showToast(msg, 'ok');
-                }}
-              />
-            </section>
-          )}
-
-          {/* ==================== TAB 3: ATTIVITÀ (DIARIO CRONOLOGICO) ==================== */}
+          {/* ==================== TAB 2: ATTIVITÀ (DIARIO CRONOLOGICO) ==================== */}
           {activeNav === 'activity' && (
             <section className="space-y-4">
               {/* Filter Chips per Agente */}
@@ -1569,7 +1516,7 @@ if hub.is_enabled("${slug}"):
             </section>
           )}
 
-          {/* ==================== TAB 4: SISTEMA (DISPOSITIVI, QR, IMPOSTAZIONI) ==================== */}
+          {/* ==================== TAB 3: SISTEMA (DISPOSITIVI, QR, IMPOSTAZIONI) ==================== */}
           {activeNav === 'system' && (
             <section className="max-w-2xl space-y-4">
               {/* Salute Sistema · CEO Zero-Knowledge */}
