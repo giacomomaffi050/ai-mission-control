@@ -20,12 +20,19 @@ export interface LocalPdfExtractionResult {
 
 export type LocalProgressCallback = (label: string, progress01?: number) => void;
 
+// Senza questi percorsi tesseract.js scaricherebbe il motore da un sito esterno, che potrebbe leggere la chiave dell'Hub
+const OCR_BASE = new URL('tesseract', document.baseURI).href;
+
 let cachedTesseractWorker: Promise<TesseractWorker> | null = null;
 let activeProgressCb: LocalProgressCallback | null = null;
 
 async function getItalianOcrWorker(): Promise<TesseractWorker> {
   if (!cachedTesseractWorker) {
     cachedTesseractWorker = createWorker('ita', 1, {
+      workerPath: `${OCR_BASE}/worker.min.js`,
+      corePath: OCR_BASE,
+      langPath: OCR_BASE,
+      workerBlobURL: false,
       logger: (m) => {
         if (!activeProgressCb) return;
         if (m.status === 'loading tesseract core' || m.status === 'loading language traineddata') {

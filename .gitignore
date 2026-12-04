@@ -10,3 +10,4 @@ QR_Accesso_Privato.png
 # Mantieni backend e connettori personali SOLO in locale (mai sul repo pubblico GitHub Pages!)
 backend_apps_script/
 connectors/
+frontend/public/tesseract/

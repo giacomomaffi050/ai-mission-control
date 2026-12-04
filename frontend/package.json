@@ -4,6 +4,9 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
+    "ocr": "mkdir -p public/tesseract && cp node_modules/tesseract.js/dist/worker.min.js node_modules/tesseract.js-core/*-lstm.wasm.js node_modules/@tesseract.js-data/ita/4.0.0_best_int/ita.traineddata.gz public/tesseract/",
+    "predev": "npm run ocr",
+    "prebuild": "npm run ocr",
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview"
@@ -19,6 +22,7 @@
     "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
+    "@tesseract.js-data/ita": "^1.0.0",
     "@tailwindcss/vite": "^4.0.9",
     "@types/qrcode": "^1.5.5",
     "@types/react": "^19.0.10",
